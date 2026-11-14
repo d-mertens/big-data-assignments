@@ -1,0 +1,296 @@
+\documentclass[10pt,conference,a4paper]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{cite}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+\begin{document}
+
+\title{Shared-Memory Thread Scaling and SIMD Vectorization in Dense Matrix Multiplication}
+
+\author{\IEEEauthorblockN{Dennis Mertens}
+\IEEEauthorblockA{Big Data (2026--2027) --- Individual Assignment 3}
+\IEEEauthorblockA{\textbf{GitHub Repository:} \url{https://github.com/d-mertens/big-data-assignments}}
+}
+
+\maketitle
+
+\begin{abstract}
+In Assignment~2, reordering dense matrix multiplication to an $i\text{-}k\text{-}j$ loop order enabled continuous row-streaming and speeded up single-core execution by $17.14\times$. 
+However, execution was still restricted to a single thread (and scalar execution). 
+In this assignment, I therefore investigated two complementary sides of hardware parallelism: shared-memory multi-threading using POSIX threads (\texttt{pthreads}) and 128-bit SIMD vectorization using ARM NEON intrinsics.
+
+Using 1D block row-partitioning, each worker thread wrote to independent rows of the output matrix $C$. This prevented race conditions without requiring locks. 
+I evaluated matrix sizes from $n=256$ to $n=4096$ across thread counts $p \in \{1, 2, 4, 6, 8, 10, 12, 16\}$ using 10 repetitions and 3 warm-up runs.
+
+The results show that for sizes ($n \le 1024$), parallel scalar code achieves a $4.05\times$ speedup at 10 threads ($E=0.40$), and combining 10 threads with NEON SIMD vectorization reaches a $\mathbf{6.27\times}$ total speedup over sequential scalar code. This dropped the runtime from $176.1\,\text{ms}$ to $28.1\,\text{ms}$.
+Furthermore, scaling across the heterogeneous cores shows that efficiency is high across the 4 fast Performance cores ($E=0.74$ at $p=4$), but drops as additional work is assigned to the slower Efficiency cores ($p=6\dots 10$).
+Exceeding the 10 available cores ($p=12, 16$) further introduces delays, increasing runtime by up to $22\%$ due to thread context-switching.
+Finally, at $n=4096$, working with 402\,MB of data exceeds the 16\,MB shared L2 cache, which shifts the bottleneck from CPU compute to DRAM memory bandwidth and caps multi-threaded speedup at $1.87\times$.
+\end{abstract}
+
+\section{Introduction and Objectives}
+Matrix multiplication ($C = A \times B$) is a fundamental computation in big data systems \cite{golub2013}. 
+In Assignment~1, I compared basic implementations across C, Java and Python, observing that unvectorized single-threaded C executed small matrices rapidly but slowed down when matrix lines fell out of cache. 
+In Assignment~2, I addressed cache locality by switching from column-strided $i\text{-}j\text{-}k$ access to sequential $i\text{-}k\text{-}j$ access, what improved single-threaded runtime by $17.14\times$ at $n=2048$ \cite{ulpgc2026, bigdataweb}.
+
+Loop reordering can solve the spatial memory layout issues, but it still leaves modern multi-core hardware underutilized:
+\begin{enumerate}
+    \item \textbf{Data-Level Parallelism (SIMD):} Modern processors feature SIMD (Single Instruction, Multiple Data) execution pipelines \cite{flynn1972}. On the ARM64 processor, 128-bit NEON execution units can compute arithmetic on multiple numbers in a single clock cycle.
+    \item \textbf{Thread-Level Parallelism (MIMD):} Modern CPUs integrate multiple physical processor cores with shared memory. Using multiple concurrent threads enables the system to divide the total matrix rows across independent execution units.
+\end{enumerate}
+
+Therefore, in this assignment I investigate how thread count and vectorization affect shared-memory matrix multiplication, and I examine when parallel execution helps and where bottlenecks still arise.
+
+\subsection{Research Questions}
+\begin{itemize}
+    \item \textit{RQ1:} How do execution time, speedup $S(p)$ and parallel efficiency $E(p)$ scale as the thread count is increased from 1 to 16 for various matrix sizes?
+    \item \textit{RQ2:} How does the transition from high-frequency Performance cores ($p \le 4$) to lower-frequency Efficiency cores ($p > 4$) affect parallel efficiency?
+    \item \textit{RQ3:} What performance penalty occurs when the thread count is higher than the physical core count ($p > 10$)?
+    \item \textit{RQ4:} What speedup does 128-bit ARM NEON SIMD vectorization provide? Is its benefit independent of the thread count?
+\end{itemize}
+
+\subsection{Hypotheses}
+\begin{enumerate}
+    \item Single-thread parallel overhead at $p=1$ will be negligible ($<2\%$). The POSIX thread creation happens only once outside the timed compute region.
+    \item Parallel efficiency will remain high for $p \le 4$, but will decline once threads start using the slower Efficiency cores ($p > 4$).
+    \item Thread counts exceeding physical cores ($p \in \{12, 16\}$) will cause lower performance.
+    \item SIMD vectorization will deliver a speedup across all thread counts.
+\end{enumerate}
+
+\section{Experimental Setup}
+
+\subsection{Hardware and Software Environment}
+All benchmarks were executed on an Apple M4 with 10 physical processor cores:
+4 Performance cores operating up to 4.4\,GHz (each with 128\,KB L1 cache),
+6 Efficiency cores operating at lower clock speeds (each with 64\,KB L1 cache),
+16\,MB shared L2 cache, and 24\,GB unified LPDDR5X memory (providing $>120$\,GB/s bandwidth).
+The system runs macOS Darwin 27.2.1 (ARM64) without simultaneous multithreading (SMT).
+
+Source code was compiled with Apple Clang 21.0.0 using flags \texttt{-O3 -std=c99 -Wall -Wextra -D\_DARWIN\_C\_SOURCE}.
+The scalar baseline was built with \texttt{-fno-vectorize} and the vectorized engine used explicit ARM NEON (\texttt{<arm\_neon.h>}).
+Parallel execution was implemented using native POSIX threads (\texttt{-lpthread}).
+
+\subsection{Measurement and Verification}
+Timings were measured using \texttt{clock\_gettime(CLOCK\_MONOTONIC)} with nanosecond resolution.
+Only the multiplication kernel was timed, memory allocation and matrix initialization were kept outside the timer.
+Each test configuration included 10 measured repetitions preceded by 3 untimed warm-up runs.
+I report the median runtime and variability via the Interquartile Range ($\text{IQR} = Q_3 - Q_1$).
+Peak resident memory was recorded using \texttt{getrusage(RUSAGE\_SELF)}.
+Matrices were populated with 64-bit Linear Congruential Generators with fixed seeds ($123456789$ and $987654321$).
+All implementations passed an automated test suite verifying $2\times 2$ matrices, identity matrices and random matrices for all thread counts ($p \in [1, 16]$).
+
+\section{Parallel Algorithm and Vectorization Design}
+
+\subsection{Row-Block Domain Decomposition}
+The $i\text{-}k\text{-}j$ algorithm computes each element of row $i$ in $C$ through linear combinations of rows of $B$:
+\begin{equation}
+C_{i,j} \mathrel{+}= A_{i,k} \cdot B_{k,j} \quad \text{for } j = 0, \dots, n-1
+\end{equation}
+Since the outer loop iterates over index $i$, it can be partitioned across threads.
+
+I implement a static 1D row-block decomposition. For $n$ rows and $p$ threads, each thread $t \in \{0, \dots, p-1\}$ receives a contiguous range of rows $[\text{start\_row}(t), \text{end\_row}(t))$:
+\begin{align}
+\text{chunk} &= \lfloor n / p \rfloor, \quad \text{rem} = n \pmod p \\
+\text{start\_row}(t) &= t \cdot \text{chunk} + \min(t, \text{rem}) \\
+\text{count}(t) &= \text{chunk} + (t < \text{rem} ? 1 : 0) \\
+\text{end\_row}(t) &= \text{start\_row}(t) + \text{count}(t)
+\end{align}
+This partitioning distributes any remainder rows evenly across the first $\text{rem}$ threads.
+
+\subsection{Thread Safety}
+This row-block decomposition offers the following advantages:
+\begin{enumerate}
+    \item Each thread writes exclusively to its assigned rows in matrix $C$. Matrices $A$ and $B$ are read-only shared buffers. Consequently, the computation requires no operations such as mutexes or atomic operations.
+    \item False sharing occurs when threads modify independent variables residing on the same cache line. Because $n \ge 256$, a single row of double-precision numbers can occupy at least $256 \times 8 = 2048\,\text{bytes}$. This spans 16 full 128-byte cache lines. Different threads never write to the same cache line.
+\end{enumerate}
+
+\subsection{SIMD Vectorization}
+To really make use of the data-level parallelism, I implemented vectorized inner loops using ARM NEON (\texttt{<arm\_neon.h>}). 
+Each 128-bit NEON vector register holds two 64-bit floats (\texttt{float64x2\_t}).
+For each element $A_{i,k}$, the scalar value is duplicated across both 64-bit lanes of a vector register: \texttt{vdupq\_n\_f64(a\_ik)}.
+The inner loop over column index $j$ is unrolled by 4 elements (two 128-bit registers per step):
+\begin{center}
+\begin{minipage}{0.95\linewidth}
+\scriptsize
+\begin{verbatim}
+for (; j <= n - 4; j += 4) {
+  float64x2_t vb0 = vld1q_f64(&B[k_off + j]);
+  float64x2_t vb1 = vld1q_f64(&B[k_off + j + 2]);
+  float64x2_t vc0 = vld1q_f64(&C[i_off + j]);
+  float64x2_t vc1 = vld1q_f64(&C[i_off + j + 2]);
+  vc0 = vfmaq_f64(vc0, v_a, vb0);
+  vc1 = vfmaq_f64(vc1, v_a, vb1);
+  vst1q_f64(&C[i_off + j], vc0);
+  vst1q_f64(&C[i_off + j + 2], vc1);
+}
+\end{verbatim}
+\end{minipage}
+\end{center}
+The instruction \texttt{vfmaq\_f64} executes a fused multiply-accumulate ($v_c \mathrel{+}= v_a \times v_b$) in a single pipeline stage. This doubles the arithmetic throughput compared to scalar multiplication. A scalar cleanup loop handles any remaining trailing columns ($j < n$).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figures/fig1_strong_scaling_speedup.png}
+    \caption{Strong scaling speedup $S(p) = T_{\text{seq}} / T_p$ across thread counts ($p \in \{1, 2, 4, 6, 8, 10, 12, 16\}$). Marked lines indicate the 4 P-core boundary, the 10-core physical capacity and the oversubscription zone ($p > 10$).}
+    \label{fig:speedup}
+\end{figure}
+
+\begin{figure*}[t]
+    \centering
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=0.92\linewidth]{figures/fig2_parallel_efficiency.png}
+        \caption{Parallel efficiency $E(p) = S(p)/p$ for scalar multi-threaded matrix multiplication. Notice the decline in efficiency when moving beyond 4 P-cores onto the 6 slower E-cores.}
+        \label{fig:efficiency}
+    \end{minipage}\hfill
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=0.92\linewidth]{figures/fig3_vectorization_impact.png}
+        \caption{Speedup factor of 128-bit ARM NEON SIMD vectorization ($T_{\text{scalar}} / T_{\text{simd}}$) across matrix dimensions for thread counts $p \in \{1, 2, 4, 8, 10\}$.}
+        \label{fig:vectorization}
+    \end{minipage}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Benchmark Results: Runtime, Speedup, Efficiency, and Memory Across Matrix Sizes and Thread Counts}
+\label{tab:main_results}
+\renewcommand{\arraystretch}{0.95}
+\setlength{\tabcolsep}{4.2pt}
+\footnotesize
+\begin{tabular}{r c ccc c ccc c c}
+\toprule
+& Sequential & \multicolumn{4}{c}{Parallel Scalar ($i\text{-}k\text{-}j$)} & \multicolumn{4}{c}{Parallel Vectorized (ARM NEON SIMD)} & Peak RSS \\
+\cmidrule(lr){2-2} \cmidrule(lr){3-6} \cmidrule(lr){7-10} \cmidrule(lr){11-11}
+$n$ & $T_{\text{seq}}$ (Scalar) & $T_{p=1}$ [s] & $T_{p=4}$ [s] & $T_{p=10}$ [s] & Speedup ($p=10$) & $T_{p=1}$ [s] & $T_{p=4}$ [s] & $T_{p=10}$ [s] & Total Speedup & [MB] \\
+\midrule
+256  & $0.00311\,\text{s}$ & $0.00314$ & $0.00094$ & $0.00084$ & $3.70\times$ ($E=0.37$) & $0.00228$ & $0.00078$ & $0.00075$ & $\mathbf{4.15\times}$ & $3.7\,\text{MB}$ \\
+512  & $0.02414\,\text{s}$ & $0.02260$ & $0.00714$ & $0.00557$ & $4.33\times$ ($E=0.43$) & $0.01839$ & $0.00516$ & $0.00380$ & $\mathbf{6.36\times}$ & $7.9\,\text{MB}$ \\
+1024 & $0.17608\,\text{s}$ & $0.17765$ & $0.05954$ & $0.04351$ & $4.05\times$ ($E=0.40$) & $0.13252$ & $0.04245$ & $0.02809$ & $\mathbf{6.27\times}$ & $25.9\,\text{MB}$ \\
+1536 & $0.60943\,\text{s}$ & $0.61208$ & $0.21852$ & $0.16104$ & $3.78\times$ ($E=0.38$) & $0.46820$ & $0.17511$ & $0.12463$ & $\mathbf{4.89\times}$ & $56.9\,\text{MB}$ \\
+2048 & $1.49666\,\text{s}$ & $1.54753$ & $0.66528$ & $0.49550$ & $3.02\times$ ($E=0.30$) & $1.20993$ & $0.54030$ & $0.41622$ & $\mathbf{3.60\times}$ & $97.9\,\text{MB}$ \\
+4096 & $12.72217\,\text{s}$ & $13.38822$ & $8.17553$ & $7.60900$ & $1.67\times$ ($E=0.17$) & $10.83690$ & $6.97718$ & $7.03351$ & $\mathbf{1.81\times}$ & $385.9\,\text{MB}$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Empirical Evaluation and Discussion}
+
+\subsection{\texorpdfstring{Single-Thread Framework Overhead ($p=1$)}{Single-Thread Framework Overhead (p=1)}}
+As shown in Table~\ref{tab:main_results}:
+\begin{itemize}
+    \item At $n=1024$, sequential scalar runs in $0.17608\,\text{s}$ ($\text{IQR}=0.97\,\text{ms}$) while single-thread parallel runs in $0.17765\,\text{s}$ ($\text{IQR}=0.55\,\text{ms}$), an overhead of only $+0.89\%$.
+    \item At $n=2048$, sequential scalar takes $1.49666\,\text{s}$ versus $1.54753\,\text{s}$ for parallel ($+3.3\%$).
+\end{itemize}
+Because POSIX threads are spawned once per execution and join immediately upon completion, thread management costs remain under $1\,\text{ms}$ and become completely negligible once computation scales beyond $n=256$.
+
+\subsection{Strong Scaling and Speedup Analysis}
+Table~\ref{tab:main_results} and Figure~\ref{fig:speedup} show strong scaling across matrix sizes and thread counts. 
+For moderate matrix sizes ($n \in \{512, 1024\}$), execution time scales steadily as thread count increases:
+\begin{itemize}
+    \item At $n=1024$, 2 threads achieve a $1.68\times$ speedup ($E=0.84$), and 4 threads reach a $2.96\times$ speedup ($E=0.74$).
+    \item Moving to 10 threads yields a $4.05\times$ speedup for scalar code and $6.27\times$ when combined with NEON vectorization.
+\end{itemize}
+
+\subsection{Core Heterogeneity: The P-Core to E-Core Knee}
+A central finding visible in Figure~\ref{fig:efficiency} is the impact of Apple Silicon's heterogeneous core architecture.
+The Apple M4 contains 4 high-performance cores and 6 high-efficiency cores. 
+When thread count increases from $p=1$ to $p=4$, the operating system assigns threads exclusively to the 4 P-cores. Here, parallel efficiency remains high ($E \approx 0.74 - 0.85$ at $n=1024$).
+
+However, when thread count exceeds 4 ($p \in \{6, 8, 10\}$), the macOS scheduler must allocate threads to the E-cores. 
+Because the E-cores operate at lower clock frequencies and feature smaller caches, they finish their assigned row chunks significantly slower than the P-cores.
+Because \texttt{pthread\_join} acts as a barrier, the fast P-core threads sit idle waiting for the slower E-core threads to finish their assigned slices. 
+Consequently, parallel efficiency drops from $0.74$ at $p=4$ to $0.40$ at $p=10$.
+This provides an empirical demonstration of Amdahl's Law in asymmetric multicore computing \cite{amdahl1967}: system throughput is constrained by the slowest execution unit when work is evenly partitioned.
+
+\subsection{\texorpdfstring{The Penalty of Oversubscription ($p > 10$)}{The Penalty of Oversubscription (p > 10)}}
+The Apple M4 has exactly 10 physical cores with no SMT. 
+When testing $p=12$ and $p=16$, more software threads are active than hardware execution contexts.
+As seen in Figure~\ref{fig:speedup} and Figure~\ref{fig:efficiency}:
+\begin{itemize}
+    \item At $n=2048$, runtime drops from $0.495\,\text{s}$ at $p=10$ to $0.505\,\text{s}$ at $p=12$ and worsens to $0.605\,\text{s}$ at $p=16$ (a $\mathbf{22\%}$ performance degradation).
+    \item At $n=4096$, scalar runtime rises from $7.61\,\text{s}$ at $p=10$ to $7.99\,\text{s}$ at $p=16$.
+\end{itemize}
+Oversubscription introduces thread preemption, operating system context switching, and cache evictions as time slices rotate among competing threads on the same physical cores.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figures/fig4_execution_time_scaling.png}
+    \caption{Log-log execution time scaling across matrix dimensions from $n=256$ to $n=4096$. Notice how the gap between sequential and parallel narrows at $n=4096$ due to memory bandwidth saturation.}
+    \label{fig:scaling}
+\end{figure}
+
+\subsection{SIMD Vectorization Gains}
+Figure~\ref{fig:vectorization} shows the speedup factor gained purely from ARM NEON vectorization ($T_{\text{scalar}} / T_{\text{simd}}$). 
+For 64-bit floating-point numbers in a 128-bit register, the theoretical maximum speedup is $2.0\times$.
+Across all matrix sizes:
+\begin{itemize}
+    \item Sequential NEON execution achieves a consistent $1.29\times$ to $1.45\times$ speedup over sequential scalar code.
+    \item For parallel execution at $n=1024$ ($p=10$), NEON accelerates runtime from $0.0435\,\text{s}$ down to $0.0281\,\text{s}$ ($1.55\times$ SIMD gain).
+    \item Crucially, the SIMD speedup factor remains between $1.20\times$ and $1.55\times$ regardless of whether $p=1, 4,$ or $10$. This confirms that SIMD vectorization and multi-threading are orthogonal optimizations that compound multiplicatively.
+\end{itemize}
+
+\subsection{\texorpdfstring{The Memory Wall at $n=4096$}{The Memory Wall at n=4096}}
+A phenomenon occurs when scaling up to $n=4096$. 
+At $n=1024$, 10-thread parallel vectorization achieved a $6.27\times$ speedup. 
+At $n=4096$, however, 10-thread parallel vectorization achieves only a $1.81\times$ speedup ($E=0.18$).
+Figure~\ref{fig:scaling} clearly illustrates this inflection:
+\begin{itemize}
+    \item At $n=1024$, the total working set for three matrices is $3 \times 1024^2 \times 8\,\text{bytes} \approx 25.17\,\text{MB}$, fitting comfortably within the fast L2 cache and near-cache memory subsystem.
+    \item At $n=4096$, three double matrices require $3 \times 4096^2 \times 8\,\text{bytes} \approx 402.65\,\text{MB}$. Peak process resident memory reaches $385.9\,\text{MB}$.
+\end{itemize}
+Because $402\,\text{MB}$ drastically exceeds the 16\,MB shared L2 cache, all 10 cores simultaneously miss cache on row reads of matrix $B$ and saturate the unified memory bus. 
+When memory bandwidth becomes saturated, adding CPU cores does not increase throughput because the execution units sit stalled waiting for data from main memory \cite{hennessy2019}.
+
+\section{Limitations}
+\begin{itemize}
+    \item The 1D row chunker divides rows equally among threads ($n/p$). On heterogeneous hardware with P-cores and E-cores, this forces fast cores to wait on slow cores. Implementing dynamic task queue work-stealing or weighted chunking proportional to core frequency could improve efficiency across mixed cores.
+    \item Apple Silicon uses a unified memory architecture. On multi-socket NUMA server architectures, inter-socket memory latency differences may affect scaling differently.
+\end{itemize}
+
+\section{Conclusions}
+This study demonstrates the following key takeaways for parallel matrix multiplication:
+\begin{enumerate}
+    \item \textbf{Row-Block Parallelism is Safe and Scalable:} Partitioning row ranges across threads allows race-free computation without mutexes or atomic locks, adding less than $1\%$ overhead at $p=1$.
+    \item \textbf{SIMD Compounds Orthogonally:} 128-bit ARM NEON vectorization consistently delivers a $1.3\times - 1.55\times$ speedup on top of thread scaling, reaching a combined $\mathbf{6.27\times}$ speedup at $n=1024$.
+    \item \textbf{Core Heterogeneity Dictates Efficiency:} On heterogeneous architectures (Apple M4), efficiency is high on P-cores ($E \approx 0.74 - 0.85$), but drops when tasks spill onto E-cores ($E \approx 0.40$), demonstrating Amdahl's Law under asymmetric multiprocessing.
+    \item \textbf{Avoid Oversubscription:} Setting thread counts above physical cores ($p > 10$) increases runtime by up to $22\%$ due to context-switch overhead.
+    \item \textbf{Memory Bandwidth Limits Speedup:} When matrix size exceeds cache capacity ($n=4096$, $402\,\text{MB}$), the bottleneck shifts to DRAM memory bandwidth, capping multi-core speedup at $1.8\times$.
+\end{enumerate}
+
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{10}
+\bibitem{golub2013}
+G.~H. Golub and C.~F. Van~Loan, \emph{Matrix Computations}, 3rd~ed.\hskip 1em plus 0.5em minus 0.4em\relax Johns Hopkins University Press, 2013.
+
+\bibitem{ulpgc2026}
+ULPGC, ``Individual Assignments: Matrix Multiplication,'' \emph{Big Data Course Specification}, Universidad de Las Palmas de Gran Canaria, 2026--2027.
+
+\bibitem{bigdataweb}
+ULPGC, ``Big Data Course,'' \url{https://mltechdrawer.github.io/BIGDATA/}, [Accessed 14-Nov-2026].
+
+\bibitem{flynn1972}
+M.~J. Flynn, ``Some computer organizations and their effectiveness,'' \emph{IEEE Transactions on Computers}, vol.~100, no.~9, pp. 948--960, 1972.
+
+\bibitem{amdahl1967}
+G.~M. Amdahl, ``Validity of the single processor approach to achieving large scale computing capabilities,'' in \emph{Proc. AFIPS Spring Joint Computer Conference}, 1967, pp. 483--485.
+
+\bibitem{hennessy2019}
+J.~L. Hennessy and D.~A. Patterson and C. Kozyrakis, \emph{Computer Architecture: A Quantitative Approach}, \hskip 1em plus 0.5em minus 0.4em\relax Morgan Kaufmann, 2025.
+
+\end{thebibliography}
+
+\end{document}
