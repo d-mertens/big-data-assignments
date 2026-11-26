@@ -8,7 +8,18 @@
 **/verify_dense
 **/csr_spgemm
 **/verify_sparse
+**/baselines_node0_scalar
+**/baselines_node0_simd
+**/dist_mpi_scalar
+**/dist_mpi_vector
+**/net_bench_mpi
+**/verify_mpi
 *.o
+
+# Transient Azure cluster credentials & IPs
+assignment-4/infra/.keys/
+assignment-4/infra/cluster_env.sh
+assignment-4/infra/hostfile
 *.class
 bin/
 **/bin/
