@@ -204,16 +204,19 @@ Figure~\ref{fig:memory}(b) shows distributed memory replication at $n=4096$. Whi
 
 \section{Discussion and Limitations}
 \begin{itemize}
-    \item \textbf{1D Broadcast vs. 2D Algorithms:} Broadcasting $B$ in full is simple and fast up to moderate sizes, keeping communication under $6\%$ at $n=2048$, but it requires $O(n^2)$ memory per worker. For matrices larger than one node's RAM, 2D block algorithms are required so every worker stores only $O(n^2/P)$ data \cite{hennessy2025}.
-    \item \textbf{When Distributed Execution Helps:} On a single multi-core server, shared-memory threads avoid network transfer and $B$ replication. Distributed MPI becomes worthwhile once compute or memory demands outgrow one host. This is shown here where 3 nodes solved $n=4096$ well within budget while 1 node timed out.
+    \item \textbf{Measurement Stability (IQR):} Across 10 repetitions, run-to-run variability stayed low. Strong-scaling AVX2 IQRs are under $1\%$ of the median at $n=1024$ and $n=4096$ (e.g., $0.071\,\text{s}$ out of $13.856\,\text{s}$ at $M=3, P=3$) and $2.1\text{--}4.8\%$ at $n=2048$. Weak-scaling IQRs stay under $1\%$ for $P \le 3$.
+    \item \textbf{1D Broadcast vs.\ 2D Algorithms (RQ2, RQ4):} Broadcasting $B$ in full is simple and keeps communication under $6\%$ at $n=2048$, but it requires $O(n^2)$ memory per worker. For matrices larger than one node's RAM, 2D block algorithms are needed so every worker stores only $O(n^2/P)$ data \cite{hennessy2025}.
+    \item \textbf{When Distributed Execution Helps (RQ1):} On a single multi-core host, shared-memory threads avoid network transfer and $B$ replication. Distributed MPI pays off once compute or memory demands exceed one host---here, 3 nodes solved $n=4096$ within budget while 1 node timed out.
 \end{itemize}
 
 \section{Conclusions}
+All three initial hypotheses held across my experiments:
 \begin{enumerate}
-    \item \textbf{Multi-Node Scaling is Faster:} Across 3 Azure VMs ($1$ rank/VM), 1D row-block MPI achieved $2.90\times$ speedup ($97\%$ efficiency) at $n=2048$, with network transfer using only $6.0\%$ of runtime over a $40.1\,\mu\text{s}$, $11.9\,\text{Gbps}$ virtual network.
-    \item \textbf{Physical Cores vs. SMT:} Co-locating 2 workers on a 1-core/2-SMT VM reduces performance at $n \le 2048$ and dropped weak-scaling efficiency from $91\%$ ($P=3$) to $30\%$ ($P=6$).
-    \item \textbf{Vectorization \& Algorithmic Gains Compound:} Combining Assignment~2's \texttt{i-k-j} layout, AVX2+FMA SIMD and 3-node MPI achieved a $36.3\times$ speedup over Assignment~1's basic C loop at $n=1536$ and solved $n=4096$ in $12.6\,\text{s}$ where single-node runs timed out.
+    \item \textbf{Multi-Node Scaling (RQ1, RQ2; Hypothesis~1):} Across 3 Azure VMs ($1$ rank/VM), 1D row-block MPI achieved $2.90\times$ speedup ($97\%$ efficiency) at $n=2048$ and beat Node-0 Pthreads ($1.366\,\text{s}$ vs.\ $1.886\,\text{s}$ at $P=2$), with network overhead at just $6.0\%$ over a $40.1\,\mu\text{s}$, $11.9\,\text{Gbps}$ virtual network.
+    \item \textbf{Physical Cores vs.\ SMT \& Weak Scaling (RQ1, RQ3; Hypotheses~2--3):} Under cubic-work weak scaling, separate nodes held $91.0\text{--}96.7\%$ efficiency up to $P=3$, whereas co-locating 2 workers on 1-core/2-SMT VMs degraded $n \le 2048$ runtime and dropped weak efficiency to $29.6\%$ ($P=6$).
+    \item \textbf{Orthogonal SIMD \& Memory Trade-off (RQ4):} AVX2+FMA stacked a $1.6\text{--}1.8\times$ gain onto multi-node MPI ($36.3\times$ over Assignment~1 at $n=1536$; $n=4096$ in $12.6\,\text{s}$). Distributing strips trimmed per-worker RSS from $526.9$ to $441.7\,\text{MiB}$ at $n=4096$, while replicating $B$ raised cluster RSS from $797.6$ to $1{,}369.5\,\text{MiB}$.
 \end{enumerate}
+What remains open beyond this 3-node study is scaling on larger clusters with dedicated non-burstable NICs and replacing full-$B$ broadcast with 2D block algorithms when $B$ exceeds a single node's RAM.
 
 \bibliographystyle{IEEEtran}
 \begin{thebibliography}{10}
