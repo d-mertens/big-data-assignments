@@ -15,13 +15,16 @@ UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_S),Linux)
     SIMD_ARCH_FLAG = -march=native
+    PLATFORM_DEFS = -D_POSIX_C_SOURCE=200112L -D_GNU_SOURCE
 else ifeq ($(UNAME_M),x86_64)
     SIMD_ARCH_FLAG = -march=native
+    PLATFORM_DEFS = -D_DARWIN_C_SOURCE -D_POSIX_C_SOURCE=200112L -D_GNU_SOURCE
 else
     SIMD_ARCH_FLAG =
+    PLATFORM_DEFS = -D_DARWIN_C_SOURCE -D_POSIX_C_SOURCE=200112L -D_GNU_SOURCE
 endif
 
-CFLAGS_BASE = -O3 -std=c99 -Wall -Wextra
+CFLAGS_BASE = -O3 -std=c99 -Wall -Wextra $(PLATFORM_DEFS)
 PTHREAD_FLAGS = -lpthread
 MATH_FLAGS = -lm
 

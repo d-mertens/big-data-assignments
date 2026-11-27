@@ -1,0 +1,242 @@
+\documentclass[10pt,conference,a4paper]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{cite}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+\begin{document}
+
+\title{Multi-Node Distributed Matrix Multiplication: Communication Overhead, Scaling, and Vectorization}
+
+\author{\IEEEauthorblockN{Dennis Mertens}
+\IEEEauthorblockA{Big Data (2026--2027) --- Individual Assignment 4}
+\IEEEauthorblockA{\textbf{GitHub Repository:} \url{https://github.com/d-mertens/big-data-assignments}}
+}
+
+\maketitle
+
+\begin{abstract}
+In Assignments~1 through~3, I evaluated dense matrix multiplication across languages, cache optimizations, sparse formats and single-machine shared-memory threads. 
+Those experiments remained bounded by the compute cores and memory of a single host. 
+Here, I extend the investigation to distributed memory across a 3-node cluster of Azure \texttt{Standard\_B2s\_v2} virtual machines using OpenMPI in C99, evaluating scalar execution and 256-bit AVX2+FMA SIMD vectorization.
+
+Using 1D horizontal row-block decomposition (\texttt{MPI\_Scatterv} for strips of $A$, \texttt{MPI\_Bcast} for $B$, independent local $i\text{-}k\text{-}j$ compute, and \texttt{MPI\_Gatherv} for $C$), I isolate setup, network transfer, straggler compute and result-collection phases across 10 measured repetitions and 3 warm-up runs. 
+Between nodes over the Azure virtual network, an MPI ping-pong test measures a one-way latency of $40.09\,\mu\text{s}$ and sustained large-message bandwidth of $1.42\,\text{GiB/s}$ ($11.9\,\text{Gbps}$).
+
+Strong scaling across separate VMs ($M=1, 2, 3$ with 1 worker per VM) achieves near-linear gains: at $n=2048$, AVX2 SIMD end-to-end runtime drops from $2.69\,\text{s}$ ($M=1, P=1$) to $1.37\,\text{s}$ ($M=2, P=2$; $1.97\times$) and $0.93\,\text{s}$ ($M=3, P=3$; $2.90\times$, $6.20\times$ faster than Node-0 sequential scalar), with communication accounting for $6.0\%$ of runtime. 
+In contrast, placing 2 workers on the same VM ($P=2, 4, 6$) degrades performance by $32\text{--}51\%$ at $n=2048$ because each VM's two vCPUs share one physical core via Hyper-Threading (SMT). 
+Under cubic-work weak scaling ($n \propto P^{1/3}$), efficiency holds at $91.0\text{--}96.7\%$ across 3 nodes ($P=3$), showing that $O(n^2)$ communication remains manageable when work per worker scales as $O(n^3/P)$.
+\end{abstract}
+
+\section{Introduction and Objectives}
+Matrix multiplication ($C = A \times B$) requires $\Theta(n^3)$ arithmetic operations and $\Theta(n^2)$ storage \cite{golub2013}. 
+Across Assignments~1 to~3 \cite{ulpgc2026, bigdataweb}, I moved from basic triple-loop baselines (\texttt{i-j-k}) to contiguous stride-1 row streaming (\texttt{i-k-j}), then to shared-memory POSIX threads and SIMD vectorization on a single machine. 
+However, single-node parallel execution reaches its limits once matrices exceed local core or memory capacity.
+
+Distributed computing overcomes single-machine limits by splitting work and data across independent nodes connected over a network \cite{gropp2014}. 
+Following the Assignment~4 specification \cite{ulpgc2026}, this study focuses on a multi-node cluster to measure how distributed execution scales when network transfer, process isolation and memory replication costs are included.
+
+\subsection{Research Questions}
+\begin{itemize}
+    \item \textit{RQ1:} How does end-to-end runtime scale across physical VMs ($M$) and worker processes ($P$) compared to Node-0 sequential and POSIX-thread baselines?
+    \item \textit{RQ2:} What share of end-to-end time is spent transferring $A$ and $B$ and gathering $C$, and how does that fraction change with $n$ and $P$?
+    \item \textit{RQ3:} When total work grows proportionally to worker count, how well does weak efficiency hold as network traffic increases?
+    \item \textit{RQ4:} How does per-process resident memory compare against total cluster memory, and does 256-bit AVX2 vectorization remain orthogonal to distributed scaling?
+\end{itemize}
+
+\subsection{Hypotheses}
+\begin{enumerate}
+    \item Adding separate VMs will scale cleanly because compute grows faster than network transfer.
+    \item Co-locating 2 workers on a single VM will yield poor gains if both vCPUs contend for shared execution pipelines or memory bandwidth.
+    \item Weak scaling with constant cubic work will maintain high efficiency across separate VMs, limited mainly by communication overhead.
+\end{enumerate}
+
+\section{Experimental Environment and Protocol}
+
+\subsection{Multi-Node Azure Cluster}
+Unlike single-machine local runs, all distributed experiments ran across 3 separate virtual machines (\texttt{node0}, \texttt{node1}, \texttt{node2}) provisioned in Azure region \texttt{spaincentral} (Madrid) inside an isolated virtual network (\texttt{10.42.1.0/24}):
+\begin{itemize}
+    \item \textbf{VM Type:} 3 $\times$ \texttt{Standard\_B2s\_v2} (Ubuntu 24.04.2 LTS, Linux 7.0.0-1020-azure x86-64).
+    \item \textbf{CPU Topology per Node:} Intel Xeon Platinum 8370C @ 2.80\,GHz exposing 2 vCPUs backed by 1 physical core with 2 Hyper-Threads (SMT), 48\,KiB L1d, 1.3\,MiB L2, and 48\,MiB shared L3 cache. Across 3 nodes, the cluster totals 3 physical cores, 6 logical vCPUs, and 23.1\,GiB usable RAM ($7.7\,\text{GiB}$ per node, no swap).
+    \item \textbf{Toolchain:} GCC 13.3.0 (\texttt{-O3 -std=c99 -Wall -Wextra}) and Open MPI 4.1.6. Scalar builds disable auto-vectorization (\texttt{-fno-tree-vectorize}), while vectorized builds pass \texttt{-march=native -DUSE\_SIMD} to emit 256-bit AVX2+FMA instructions (\texttt{\_mm256\_fmadd\_pd}).
+\end{itemize}
+
+\subsection{Measured Inter-Node Network Characteristics}
+Before matrix tests, I ran a 20-round-trip MPI ping-pong microbenchmark (\texttt{MPI\_Send}/\texttt{MPI\_Recv}) between \texttt{node0} and \texttt{node1}:
+\begin{itemize}
+    \item \textbf{Small-message latency:} $40.09\,\mu\text{s}$ one-way at 8\,B and $40.59\,\mu\text{s}$ at 1\,KiB.
+    \item \textbf{Bandwidth:} Peaks at $3{,}270\,\text{MiB/s}$ ($27.4\,\text{Gbps}$) for cache-warm 4\,MiB transfers and stabilizes at $1{,}422\text{--}1{,}439\,\text{MiB/s}$ ($11.9\text{--}12.1\,\text{Gbps}$) for 16--64\,MiB payloads.
+\end{itemize}
+
+\subsection{Measurement Protocol, Baselines and Verification}
+Every configuration ran 10 measured repetitions preceded by 3 warm-up runs using identical 64-bit LCG inputs (seeds $123456789$ and $987654321$) and a 300\,s per-configuration timeout budget. 
+I report medians and Interquartile Ranges (IQR), plus peak RSS via \texttt{getrusage(RUSAGE\_SELF)} gathered from every rank.
+To keep comparisons fair on identical CPU hardware, I also compiled and ran our Assignment~1 basic \texttt{i-j-k}, Assignment~3 sequential \texttt{i-k-j}, and Assignment~3 POSIX-thread ($p=2$) binaries directly on \texttt{node0}.
+Distributed correctness passed at $P=3$ and $P=6$ on $2\times 2$, identity, odd/prime ($n=7, 31, 127$), and power-of-two ($n=64, 256, 512$) matrices. Across all non-timeout benchmark runs up to $n=4096$, checksum relative error never exceeded $4.44 \times 10^{-16}$.
+
+\section{Distributed Algorithm and Timing Design}
+
+\subsection{1D Row-Block Partitioning and Placement}
+I distribute work across $P$ MPI processes using 1D horizontal row-block decomposition:
+\begin{enumerate}
+    \item \textbf{Partitioning ($A$):} Matrix $A$ ($n \times n$) is split on Rank~0 into $P$ contiguous strips of $\lfloor n/P \rfloor$ or $\lceil n/P \rceil$ rows and distributed via \texttt{MPI\_Scatterv}.
+    \item \textbf{Replication ($B$):} Matrix $B$ ($n \times n$) is broadcast to all worker processes via \texttt{MPI\_Bcast}. Each worker allocates only its strip $A_r$, full $B$, and local output strip $C_r$.
+    \item \textbf{Local Compute ($C_r = A_r \times B$):} Workers run identical $i\text{-}k\text{-}j$ scalar or 8-wide unrolled AVX2+FMA loops independently with zero communication.
+    \item \textbf{Collection ($C$):} Rank~0 assembles the result via \texttt{MPI\_Gatherv}.
+\end{enumerate}
+
+The logical off-rank payload transferred is:
+\begin{equation}
+\text{Bytes} = 2\left(1 - \frac{1}{P}\right)8n^2 + (P - 1)8n^2 \text{ bytes}
+\end{equation}
+growing as $O(P n^2)$. Here, computation per worker scales as $2n^3 / P$ FLOPs.
+
+\subsection{Phase Timing and Boundaries}
+Workers rarely finish multiplying at the exact same instant. Without synchronization, fast workers waiting inside \texttt{MPI\_Gatherv} would make collection look slower than it is. To keep the phases cleanly separated \cite{ulpgc2026}, I place an \texttt{MPI\_Barrier} before each run and right before collection, measuring with \texttt{MPI\_Wtime()}:
+\begin{itemize}
+    \item $T_{\text{transfer}}$: Slowest worker's time for \texttt{MPI\_Scatterv(A)} + \texttt{MPI\_Bcast(B)}.
+    \item $T_{\text{compute}}$: Slowest worker's local compute time (I also log the average across workers to check load balance).
+    \item $T_{\text{collect}}$: Time on Rank~0 to collect $C$ with \texttt{MPI\_Gatherv}.
+    \item $T_{\text{e2e}}$: Total wall-clock time on Rank~0 from transfer start to collection end.
+\end{itemize}
+Setup, memory allocation, and matrix initialization happen outside the timed loop.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{figures/fig1_strong_scaling_speedup.png}
+    \caption{Strong scaling speedup $S(P)$ across cluster placements $(M, P)$. Shaded bands mark configurations with 2 MPI workers sharing 1 physical core via SMT.}
+    \label{fig:strong}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{figures/fig2_phase_breakdown.png}
+    \caption{Non-overlapping breakdown of median end-to-end time at $n=2048$ (AVX2 SIMD) into compute, transfer and collect phases.}
+    \label{fig:breakdown}
+\end{figure}
+
+\begin{table*}[t]
+\centering
+\caption{Multi-Node Strong Scaling \& Node-0 Baseline Summary (Medians of 10 Runs, 300\,s Budget)}
+\label{tab:results}
+\renewcommand{\arraystretch}{0.95}
+\setlength{\tabcolsep}{3.2pt}
+\scriptsize
+\begin{tabular}{l cc rrrr ccc r}
+\toprule
+Method / Configuration & $M$ & $P$ & $n=1024$ & $n=1536$ & $n=2048$ & $n=4096$ & Comm \% & Speedup & Speedup & Cluster RSS \\
+& Nodes & Wkrs & Med [s] & Med [s] & Med [s] & Med [s] & ($n=2048$) & vs. Seq & vs. $M=1$ & ($n=2048$) \\
+\midrule
+\texttt{A1\_Basic\_IJK} (Node 0) & 1 & 1 & $3.710$ & $12.985$ & \textit{TIMEOUT} & \textit{TIMEOUT} & --- & --- & --- & $97.6\,\text{MiB}$ \\
+\texttt{A3\_Seq\_Scalar} (Node 0) & 1 & 1 & $0.631$ & $2.145$ & $5.743$ & \textit{TIMEOUT} & --- & $1.00\times$ & --- & $97.6\,\text{MiB}$ \\
+\texttt{A3\_Seq\_SIMD} (Node 0, AVX2) & 1 & 1 & $0.289$ & $0.982$ & $2.599$ & \textit{TIMEOUT} & --- & $2.21\times$ & --- & $97.6\,\text{MiB}$ \\
+\texttt{A3\_Pthreads\_SIMD} (Node 0, SMT) & 1 & 2 (thr) & $0.187$ & $0.593$ & $1.886$ & \textit{TIMEOUT} & --- & $3.05\times$ & --- & $97.6\,\text{MiB}$ \\
+\midrule
+\texttt{MPI\_Scalar} (Intra-Node) & 1 & 1 & $0.487$ & $1.652$ & $4.536$ & \textit{TIMEOUT} & $0.2\%$ & $1.27\times$ & $1.00\times$ & $174.5\,\text{MiB}$ \\
+\texttt{MPI\_Scalar} (Intra-Node SMT) & 1 & 2 & $0.631$ & $2.172$ & $5.333$ & \textit{TIMEOUT} & $0.4\%$ & $1.08\times$ & $0.85\times$ & $221.4\,\text{MiB}$ \\
+\texttt{MPI\_Scalar} (2 Nodes) & 2 & 2 & $0.248$ & $0.838$ & $2.349$ & \textit{TIMEOUT} & $1.1\%$ & $2.44\times$ & $1.93\times$ & $221.6\,\text{MiB}$ \\
+\texttt{MPI\_Scalar} (3 Nodes) & 3 & 3 & $0.173$ & $0.578$ & $1.569$ & $17.403$ & $3.4\%$ & $3.66\times$ & $2.89\times$ & $268.4\,\text{MiB}$ \\
+\texttt{MPI\_Scalar} (3 Nodes, SMT) & 3 & 6 & $0.233$ & $0.763$ & $1.902$ & $14.889$ & $5.3\%$ & $3.02\times$ & $2.38\times$ & $409.4\,\text{MiB}$ \\
+\midrule
+\texttt{MPI\_Vectorized} (Intra-Node) & 1 & 1 & $0.291$ & $0.982$ & $2.685$ & \textit{TIMEOUT} & $0.4\%$ & $2.14\times$ & $1.00\times$ & $174.6\,\text{MiB}$ \\
+\texttt{MPI\_Vectorized} (Intra-Node SMT) & 1 & 2 & $0.291$ & $1.126$ & $3.942$ & \textit{TIMEOUT} & $0.5\%$ & $1.46\times$ & $0.68\times$ & $221.2\,\text{MiB}$ \\
+\texttt{MPI\_Vectorized} (2 Nodes) & 2 & 2 & $0.150$ & $0.506$ & $1.366$ & $20.322$ & $1.9\%$ & $4.21\times$ & $1.97\times$ & $221.7\,\text{MiB}$ \\
+\texttt{MPI\_Vectorized} (3 Nodes) & 3 & 3 & $\mathbf{0.107}$ & $\mathbf{0.358}$ & $\mathbf{0.926}$ & $13.856$ & $6.0\%$ & $\mathbf{6.20\times}$ & $\mathbf{2.90\times}$ & $268.3\,\text{MiB}$ \\
+\texttt{MPI\_Vectorized} (3 Nodes, SMT) & 3 & 6 & $0.115$ & $0.413$ & $1.457$ & $\mathbf{12.624}$ & $6.9\%$ & $3.94\times$ & $1.84\times$ & $409.4\,\text{MiB}$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Empirical Results}
+
+\subsection{Strong Scaling: Physical Nodes and SMT Contention}
+Table~\ref{tab:results} and Figure~\ref{fig:strong} reveal a split between adding separate machines and adding workers on the same VM:
+\begin{itemize}
+    \item For $n=2048$ AVX2 SIMD, runtime drops from $2.685\,\text{s}$ ($M=1, P=1$) to $1.366\,\text{s}$ ($M=2, P=2$; $1.97\times$ speedup, $E=98\%$) and $0.926\,\text{s}$ ($M=3, P=3$; $2.90\times$ speedup, $E=97\%$), reflecting Amdahl's bound under low sequential/network overhead \cite{amdahl1967}. Against Node-0 scalar sequential (\texttt{A3\_Seq\_Scalar}, $5.743\,\text{s}$), 3-node AVX2 MPI achieves a $6.20\times$ combined speedup.
+    \item Notice that \texttt{MPI\_Scalar} at $M=3, P=3$ runs in $1.569\,\text{s}$, which looks like $3.66\times$ over \texttt{A3\_Seq\_Scalar} ($5.743\,\text{s}$). Comparing against $M=1, P=1$ \texttt{MPI\_Scalar} ($4.536\,\text{s}$) gives a realistic $2.89\times$ ($E=96\%$). The $1.27\times$ gap between \texttt{A3\_Seq\_Scalar} and 1-rank MPI comes from separate binary memory allocation/touching after \texttt{MPI\_Scatterv} and single-core turbo variation, not superlinear parallel work.
+    \item Because each \texttt{B2s\_v2} VM has only 1 physical core with 2 Hyper-Threads, running 2 MPI workers per VM forces both processes to fight over the same AVX2 units and L1/L2 cache. At $n=2048$, SIMD runtime jumps from $2.685\,\text{s}$ ($M=1, P=1$) to $3.942\,\text{s}$ ($M=1, P=2$), and from $0.926\,\text{s}$ ($M=3, P=3$) to $1.457\,\text{s}$ ($M=3, P=6$). At $n=4096$, however, $M=3, P=6$ slightly edges out $M=3, P=3$ ($12.624\,\text{s}$ vs. $13.856\,\text{s}$) because SMT hides some DRAM cache-miss latency on very large matrices.
+    \item In a 2-worker shared vs. distributed comparison, at $n=2048$, Node-0 \texttt{A3\_Pthreads\_SIMD} ($p=2$ threads on 1 VM) runs in $1.886\,\text{s}$, whereas 2-node MPI ($M=2, P=2$) takes $1.366\,\text{s}$---confirming that a second physical core over the VNet easily outweighs network transfer overhead, while intra-VM \texttt{MPI\_Scalar} ($5.333\,\text{s}$) matches \texttt{A3\_Pthreads\_Scalar} ($5.229\,\text{s}$).
+\end{itemize}
+
+\subsection{Communication and Computation Breakdown}
+Figure~\ref{fig:breakdown} breaks down median phases at $n=2048$ (regarding AVX2 SIMD). 
+Because compute grows as $O(n^3)$ while communication grows as $O(n^2)$, transfer and gather take only $1.9\%$ of runtime at $M=2, P=2$ ($26.4\,\text{ms}$ out of $1.37\,\text{s}$) and $6.0\%$ at $M=3, P=3$ ($55.3\,\text{ms}$ out of $0.93\,\text{s}$, moving $106.7\,\text{MiB}$). 
+At $n=512$, by contrast, communication jumps to $27.8\%$ at $M=3, P=3$ ($4.6\,\text{ms}$ out of $16.4\,\text{ms}$). At $n=4096$ ($M=3, P=3$, moving $426.6\,\text{MiB}$), communication shrinks to just $2.7\%$ ($0.37\,\text{s}$ out of $13.86\,\text{s}$).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{figures/fig3_weak_scaling.png}
+    \caption{Cubic-work weak scaling ($n(P) \approx 1024 \cdot P^{1/3}$). Efficiency stays above $91\%$ up to 3 physical nodes ($P=3$), then drops under intra-VM SMT sharing.}
+    \label{fig:weak}
+\end{figure}
+
+\subsection{Cubic-Work Weak Scaling}
+Keeping $n$ per worker constant in cubic multiplication increases work per worker by $P^2$. 
+Instead, I scaled $n(P) \approx 1024 \cdot P^{1/3}$ so work stays constant at $\approx 2.15 \times 10^9$ FLOPs/worker, evaluating scaled speedup (considering Gustafson's Law \cite{gustafson1988}). 
+As shown in Figure~\ref{fig:weak}, across separate physical nodes ($P=1, 2, 3$ for $n=1024, 1288, 1480$), AVX2 SIMD end-to-end time increases from $0.291\,\text{s}$ to $0.299\,\text{s}$ and $0.320\,\text{s}$ ($91.0\%$ weak efficiency; Scalar holds $96.7\%$), while communication rises from $0.8\%$ to $8.1\%$. 
+When $P=4$ and $P=6$ activate 2 SMT threads per VM ($n=1624, 1864$), weak efficiency significantly drops to $39.2\%$ and $29.6\%$. This can be attributed to core pipeline sharing.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\linewidth]{figures/fig4_baselines_and_memory.png}
+    \caption{(a) End-to-end runtime progression across Assignments 1--4 on identical Azure Xeon hardware, and (b) per-rank vs. cluster aggregate peak RSS at $n=4096$.}
+    \label{fig:memory}
+\end{figure*}
+
+\subsection{Cross-Assignment Speedup, SIMD and Memory Replication}
+Figure~\ref{fig:memory}(a) summarizes the progression over the four assignments on identical Xeon hardware. At $n=1536$, runtime drops from $12.985\,\text{s}$ (Assignment~1 \texttt{i-j-k}) to $2.145\,\text{s}$ (Assignment~3 \texttt{i-k-j}), $0.593\,\text{s}$ (Node-0 Pthreads+AVX2), and $0.358\,\text{s}$ (3-node MPI+AVX2)---a $36.3\times$ cumulative speedup. 
+At $n=4096$, single-node baselines all exceed the 300\,s budget (13 runs $\times \ge 23\,\text{s}$), whereas 3-node MPI+AVX2 completes all 13 runs cleanly ($12.62\,\text{s}$ per multiply).
+AVX2+FMA vectorization provides a consistent $1.6\text{--}1.8\times$ distributed speedup on top of multi-node scaling ($1.569\,\text{s} \to 0.926\,\text{s}$ at $n=2048, M=3, P=3$).
+
+Figure~\ref{fig:memory}(b) shows distributed memory replication at $n=4096$. While per-worker RSS decreases as $A_r$ and $C_r$ strips shrink ($526.9\,\text{MiB}$ at $P=2$ to $441.7\,\text{MiB}$ at $P=6$), aggregate cluster RSS grows from $797.6\,\text{MiB}$ ($P=2$) to $940.7\,\text{MiB}$ ($P=3$) and $1{,}369.5\,\text{MiB}$ ($P=6$) because each worker stores a full $128\,\text{MiB}$ copy of $B$ plus its own MPI buffers.
+
+\section{Discussion and Limitations}
+\begin{itemize}
+    \item \textbf{1D Broadcast vs. 2D Algorithms:} Broadcasting $B$ in full is simple and fast up to moderate sizes, keeping communication under $6\%$ at $n=2048$, but it requires $O(n^2)$ memory per worker. For matrices larger than one node's RAM, 2D block algorithms are required so every worker stores only $O(n^2/P)$ data \cite{hennessy2025}.
+    \item \textbf{When Distributed Execution Helps:} On a single multi-core server, shared-memory threads avoid network transfer and $B$ replication. Distributed MPI becomes worthwhile once compute or memory demands outgrow one host. This is shown here where 3 nodes solved $n=4096$ well within budget while 1 node timed out.
+\end{itemize}
+
+\section{Conclusions}
+\begin{enumerate}
+    \item \textbf{Multi-Node Scaling is Faster:} Across 3 Azure VMs ($1$ rank/VM), 1D row-block MPI achieved $2.90\times$ speedup ($97\%$ efficiency) at $n=2048$, with network transfer using only $6.0\%$ of runtime over a $40.1\,\mu\text{s}$, $11.9\,\text{Gbps}$ virtual network.
+    \item \textbf{Physical Cores vs. SMT:} Co-locating 2 workers on a 1-core/2-SMT VM reduces performance at $n \le 2048$ and dropped weak-scaling efficiency from $91\%$ ($P=3$) to $30\%$ ($P=6$).
+    \item \textbf{Vectorization \& Algorithmic Gains Compound:} Combining Assignment~2's \texttt{i-k-j} layout, AVX2+FMA SIMD and 3-node MPI achieved a $36.3\times$ speedup over Assignment~1's basic C loop at $n=1536$ and solved $n=4096$ in $12.6\,\text{s}$ where single-node runs timed out.
+\end{enumerate}
+
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{10}
+\bibitem{golub2013}
+G.~H. Golub and C.~F. Van~Loan, \emph{Matrix Computations}, 4th~ed.\hskip 1em plus 0.5em minus 0.4em\relax Johns Hopkins University Press, 2013.
+
+\bibitem{ulpgc2026}
+ULPGC, ``Individual Assignments: Matrix Multiplication,'' \emph{Big Data Course Specification}, Universidad de Las Palmas de Gran Canaria, 2026--2027.
+
+\bibitem{bigdataweb}
+ULPGC, ``Big Data Course,'' \url{https://mltechdrawer.github.io/BIGDATA/}, [Accessed 26-Nov-2026].
+
+\bibitem{gropp2014}
+W.~Gropp, E.~Lusk, and A.~Skjellum, \emph{Using MPI: Portable Parallel Programming with the Message-Passing Interface}, 3rd~ed.\hskip 1em plus 0.5em minus 0.4em\relax The MIT Press, 2014.
+
+\bibitem{amdahl1967}
+G.~M. Amdahl, ``Validity of the single processor approach to achieving large scale computing capabilities,'' in \emph{Proc. AFIPS Spring Joint Computer Conference}, 1967, pp. 483--485.
+
+\bibitem{gustafson1988}
+J.~L. Gustafson, ``Reevaluating Amdahl's Law,'' \emph{Communications of the ACM}, vol.~31, no.~5, pp. 532--534, 1988.
+
+\bibitem{hennessy2025}
+J.~L. Hennessy and D.~A. Patterson and C. Kozyrakis, \emph{Computer Architecture: A Quantitative Approach}, \hskip 1em plus 0.5em minus 0.4em\relax Morgan Kaufmann, 2025.
+\end{thebibliography}
+
+\end{document}

@@ -1,4 +1,6 @@
+#!/usr/bin/env python3
 """
+scripts/analyze_and_plot.py
 Processes raw Assignment 4 multi-node benchmark CSVs:
   - network_microbench.csv
   - node0_baselines.csv
@@ -31,7 +33,7 @@ plt.rcParams.update({
     "axes.titlesize": 11,
     "xtick.labelsize": 9,
     "ytick.labelsize": 9,
-    "legend.fontsize": 8,
+    "legend.fontsize": 7.8,
     "figure.titlesize": 12,
     "lines.linewidth": 1.8,
     "lines.markersize": 6,
@@ -59,7 +61,7 @@ def summarize_baselines(df_base):
             "peak_rss_mb": g["peak_rss_mb"].median(),
             "reps": len(vals),
         })
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows).sort_values(["method", "matrix_size", "threads"])
     out.to_csv(PROCESSED_DIR / "baselines_summary.csv", index=False)
     return out
 
@@ -101,6 +103,7 @@ def summarize_mpi(df_raw, df_base_summary, out_name, is_weak=False):
             "matrix_size": int(n),
             "num_nodes": int(m),
             "num_workers": int(p),
+            "ranks_per_node": int(p // m),
             "median_e2e_sec": med_e2e,
             "iqr_e2e_sec": q75 - q25,
             "median_transfer_sec": med_tr,
@@ -119,7 +122,7 @@ def summarize_mpi(df_raw, df_base_summary, out_name, is_weak=False):
             "reps": len(e2e),
         })
 
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows).sort_values(["method", "matrix_size", "num_workers", "num_nodes"])
     if is_weak and not out.empty:
         weak_effs = []
         for _, row in out.iterrows():
@@ -133,69 +136,75 @@ def summarize_mpi(df_raw, df_base_summary, out_name, is_weak=False):
 
 
 def plot_strong_scaling(df_strong, df_base):
-    plt.figure(figsize=(6.6, 4.2))
-    sizes = [1024, 2048, 4096]
-    colors = {1024: "#1f77b4", 2048: "#ff7f0e", 4096: "#d62728"}
-    markers = {1024: "o", 2048: "D", 4096: "v"}
+    """Plot strong scaling distinguishing 1-rank/node (physical cores) vs 2-ranks/node (SMT)."""
+    plt.figure(figsize=(6.6, 4.3))
+    configs_order = [(1, 1), (1, 2), (2, 2), (2, 4), (3, 3), (3, 6)]
+    x_labels = [f"M={m}\nP={p}" for m, p in configs_order]
+    x = np.arange(len(configs_order))
 
-    workers = sorted(df_strong["num_workers"].unique())
-    plt.plot(workers, workers, "k--", alpha=0.55, label="Ideal Linear Speedup S(P)=P")
+    # Plot ideal line based on P for each config
+    p_vals = [p for _, p in configs_order]
+    plt.plot(x, p_vals, "k--", alpha=0.45, linewidth=1.3, label="Ideal S(P)=P")
 
-    for n in sizes:
-        sub_sc = df_strong[(df_strong["method"] == "Distributed_MPI_Scalar") & (df_strong["matrix_size"] == n)].sort_values(["num_workers", "num_nodes"])
-        # Keep max speedup when same P appears on 1 vs 2 nodes, or plot by config
-        sub_sc_agg = sub_sc.groupby("num_workers", as_index=False)["speedup_vs_own_seq"].max()
-        if not sub_sc_agg.empty:
-            plt.plot(sub_sc_agg["num_workers"], sub_sc_agg["speedup_vs_own_seq"],
-                     marker=markers[n], color=colors[n], label=f"MPI Scalar n={n}")
+    series_specs = [
+        ("Distributed_MPI_Scalar", 1024, "o-", "#1f77b4", "MPI Scalar (n=1024)"),
+        ("Distributed_MPI_Vectorized", 1024, "o--", "#17becf", "MPI AVX2 SIMD (n=1024)"),
+        ("Distributed_MPI_Scalar", 2048, "D-", "#ff7f0e", "MPI Scalar (n=2048)"),
+        ("Distributed_MPI_Vectorized", 2048, "D--", "#d62728", "MPI AVX2 SIMD (n=2048)"),
+    ]
 
-        sub_vec = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["matrix_size"] == n)].sort_values(["num_workers", "num_nodes"])
-        sub_vec_agg = sub_vec.groupby("num_workers", as_index=False)["speedup_vs_own_seq"].max()
-        if not sub_vec_agg.empty:
-            plt.plot(sub_vec_agg["num_workers"], sub_vec_agg["speedup_vs_own_seq"],
-                     marker=markers[n], linestyle="--", color=colors[n], label=f"MPI SIMD n={n}")
+    for method, n, fmt, color, label in series_specs:
+        sub = df_strong[(df_strong["method"] == method) & (df_strong["matrix_size"] == n)]
+        y = []
+        for m, p in configs_order:
+            row = sub[(sub["num_nodes"] == m) & (sub["num_workers"] == p)]
+            y.append(row["speedup_vs_own_seq"].values[0] if not row.empty else np.nan)
+        plt.plot(x, y, fmt, color=color, label=label)
 
-    # Overlay Node-0 Pthreads p=2 speedup for n=2048
-    t_seq_2048 = df_base[(df_base["method"] == "A3_Seq_Scalar") & (df_base["matrix_size"] == 2048)]["median_sec"].values
-    t_pth_2048 = df_base[(df_base["method"] == "A3_Pthreads_Scalar") & (df_base["matrix_size"] == 2048)]["median_sec"].values
-    if len(t_seq_2048) > 0 and len(t_pth_2048) > 0:
-        plt.scatter([2], [t_seq_2048[0] / t_pth_2048[0]], color="black", marker="*", s=110, zorder=5,
-                    label="Node-0 Pthreads (p=2, n=2048)")
+    # Highlight SMT pairs (M=1,P=2 and M=2,P=4 and M=3,P=6)
+    for idx in [1, 3, 5]:
+        plt.axvspan(idx - 0.3, idx + 0.3, color="#ffe5cc", alpha=0.35,
+                    label="2 Ranks/VM (SMT Sharing)" if idx == 1 else None)
 
-    plt.xlabel("Distributed MPI Worker Processes (P)")
+    plt.xticks(x, x_labels)
+    plt.xlabel("Cluster Placement (M Nodes, P MPI Workers)")
     plt.ylabel("Speedup S(P) vs. Equivalent Node-0 Sequential")
-    plt.title("Multi-Node Strong Scaling Speedup (3 Azure B2s_v2 VMs)")
-    plt.xticks(workers)
+    plt.title("Strong Scaling: Multi-Node Physical Cores vs. Intra-VM SMT")
+    plt.ylim(0.5, 6.3)
     plt.grid(True)
-    plt.legend(loc="upper left", framealpha=0.9, fontsize=7.5)
+    plt.legend(loc="upper left", framealpha=0.92, ncol=2)
     plt.tight_layout()
     plt.savefig(FIG_DIR / "fig1_strong_scaling_speedup.png", dpi=300)
     plt.close()
 
 
 def plot_phase_breakdown(df_strong):
-    plt.figure(figsize=(6.6, 4.2))
+    plt.figure(figsize=(6.6, 4.1))
     sub = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["matrix_size"] == 2048)].copy()
-    if sub.empty:
-        sub = df_strong[df_strong["matrix_size"] == df_strong["matrix_size"].max()].copy()
     sub = sub.sort_values(["num_nodes", "num_workers"])
 
-    labels = [f"M={r.num_nodes}, P={r.num_workers}" for _, r in sub.iterrows()]
+    labels = [f"M={int(r.num_nodes)}, P={int(r.num_workers)}" for _, r in sub.iterrows()]
     x = np.arange(len(labels))
     transfer = sub["median_transfer_sec"].values
     compute = sub["median_compute_max_sec"].values
     collect = sub["median_collect_sec"].values
+    totals = sub["median_e2e_sec"].values
+    comm_pct = sub["comm_fraction"].values * 100.0
 
     plt.bar(x, compute, label="Local Compute (Max Rank)", color="#1f77b4")
     plt.bar(x, transfer, bottom=compute, label="Transfer (Scatter A + Bcast B)", color="#ff7f0e")
     plt.bar(x, collect, bottom=compute + transfer, label="Collect (Gather C)", color="#2ca02c")
 
+    for i, (tot, pct) in enumerate(zip(totals, comm_pct)):
+        plt.text(i, tot + 0.08, f"{tot:.2f}s\n({pct:.1f}% comm)", ha="center", va="bottom", fontsize=7.5)
+
     plt.xlabel("Cluster Configuration (M Nodes, P Workers)")
     plt.ylabel("Median Phase Time [seconds]")
-    plt.title(f"Computation vs. Network Communication Breakdown (n={int(sub['matrix_size'].iloc[0])}, SIMD)")
-    plt.xticks(x, labels, rotation=15)
+    plt.title("Computation vs. Network Communication Breakdown (n=2048, AVX2 SIMD)")
+    plt.xticks(x, labels)
+    plt.ylim(0, max(totals) * 1.18)
     plt.grid(True, axis="y")
-    plt.legend(loc="upper right", framealpha=0.9)
+    plt.legend(loc="upper right", framealpha=0.92)
     plt.tight_layout()
     plt.savefig(FIG_DIR / "fig2_phase_breakdown.png", dpi=300)
     plt.close()
@@ -209,26 +218,25 @@ def plot_weak_scaling(df_weak):
     labels = [f"P={int(r.num_workers)}\n(M={int(r.num_nodes)}, n={int(r.matrix_size)})" for _, r in sub_vc.iterrows()]
     x = np.arange(len(labels))
 
-    if not sub_sc.empty:
-        ax1.plot(x, sub_sc["median_e2e_sec"], "o-", color="#1f77b4", label="MPI Scalar Time [s]")
-    if not sub_vc.empty:
-        ax1.plot(x, sub_vc["median_e2e_sec"], "s--", color="#d62728", label="MPI SIMD Time [s]")
+    ax1.plot(x, sub_sc["median_e2e_sec"], "o-", color="#1f77b4", label="MPI Scalar Time [s]")
+    ax1.plot(x, sub_vc["median_e2e_sec"], "s-", color="#d62728", label="MPI AVX2 SIMD Time [s]")
 
     ax1.set_xlabel("Constant Cubic Work per Worker (2n^3/P ~= 2.15e9 FLOPs)")
     ax1.set_ylabel("Median End-to-End Runtime [seconds]")
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, fontsize=8)
+    ax1.set_ylim(0, max(sub_sc["median_e2e_sec"].max(), 1.0) * 1.15)
     ax1.grid(True)
 
     ax2 = ax1.twinx()
-    if not sub_vc.empty and "weak_efficiency" in sub_vc:
-        ax2.plot(x, sub_vc["weak_efficiency"], "^:", color="#2ca02c", label="Weak Efficiency (SIMD)")
-        ax2.set_ylabel("Weak Scaling Efficiency E_weak(P)")
-        ax2.set_ylim(0, 1.15)
+    ax2.plot(x, sub_sc["weak_efficiency"], "^--", color="#2ca02c", alpha=0.85, label="Weak Eff. (Scalar)")
+    ax2.plot(x, sub_vc["weak_efficiency"], "v:", color="#9467bd", alpha=0.9, label="Weak Eff. (SIMD)")
+    ax2.set_ylabel("Weak Scaling Efficiency E_weak(P)")
+    ax2.set_ylim(0, 1.18)
 
     lines1, labels1 = ax1.get_legend_handles_labels()
     lines2, labels2 = ax2.get_legend_handles_labels()
-    ax1.legend(lines1 + lines2, labels1 + labels2, loc="upper left", framealpha=0.9, fontsize=8)
+    ax1.legend(lines1 + lines2, labels1 + labels2, loc="upper center", ncol=2, framealpha=0.92, fontsize=7.5)
     plt.title("Cubic-Work Weak Scaling Across Multi-Node Cluster")
     plt.tight_layout()
     plt.savefig(FIG_DIR / "fig3_weak_scaling.png", dpi=300)
@@ -236,16 +244,20 @@ def plot_weak_scaling(df_weak):
 
 
 def plot_baselines_and_memory(df_strong, df_base):
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.0))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.6, 4.1))
 
     # Panel A: Cross-Assignment Runtime Progression on Node 0 / Cluster
+    a4_3nodes = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["num_nodes"] == 3) & (df_strong["num_workers"] == 3)]
+    a4_6workers = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["num_nodes"] == 3) & (df_strong["num_workers"] == 6)]
+
     series = [
-        ("A1_Basic_IJK", df_base[df_base["method"] == "A1_Basic_IJK"], "o:", "#7f7f7f", "A1 Basic i-j-k (Seq)"),
-        ("A3_Seq_Scalar", df_base[df_base["method"] == "A3_Seq_Scalar"], "s-", "#1f77b4", "A3 Optimized i-k-j (Seq)"),
-        ("A3_Pthreads_SIMD", df_base[df_base["method"] == "A3_Pthreads_SIMD"], "^--", "#ff7f0e", "A3 Pthreads+SIMD (Node 0, p=2)"),
-        ("MPI_SIMD_3Nodes", df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["num_workers"] == df_strong["num_workers"].max())], "D-", "#d62728", "A4 Distributed MPI+SIMD (Max P)"),
+        (df_base[df_base["method"] == "A1_Basic_IJK"], "o:", "#7f7f7f", "A1 Basic i-j-k (Node 0, Seq)"),
+        (df_base[df_base["method"] == "A3_Seq_Scalar"], "s-", "#1f77b4", "A3 Opt. i-k-j (Node 0, Seq)"),
+        (df_base[df_base["method"] == "A3_Pthreads_SIMD"], "^--", "#ff7f0e", "A3 Pthreads+AVX2 (Node 0, p=2)"),
+        (a4_3nodes, "D-", "#d62728", "A4 MPI+AVX2 (3 Nodes, P=3)"),
+        (a4_6workers, "v:", "#9467bd", "A4 MPI+AVX2 (3 Nodes, P=6)"),
     ]
-    for _, sub, fmt, col, lbl in series:
+    for sub, fmt, col, lbl in series:
         if not sub.empty:
             s = sub.sort_values("matrix_size")
             ycol = "median_e2e_sec" if "median_e2e_sec" in s.columns else "median_sec"
@@ -255,13 +267,15 @@ def plot_baselines_and_memory(df_strong, df_base):
     ax1.set_yscale("log")
     ax1.set_xlabel("Matrix Dimension n")
     ax1.set_ylabel("Median Runtime [s, log scale]")
-    ax1.set_title("(a) Execution Time Across Assignments 1-4")
+    ax1.set_title("(a) Runtime Progression Across Assignments 1-4")
+    ax1.set_xticks([512, 1024, 1536, 2048, 4096])
+    ax1.set_xticklabels(["512", "1024", "1536", "2048", "4096"])
     ax1.grid(True, which="both")
-    ax1.legend(loc="upper left", fontsize=7.5)
+    ax1.legend(loc="upper left", fontsize=7.2)
 
-    # Panel B: Per-Worker vs Cluster Aggregate Memory at n=4096 (or max N)
+    # Panel B: Per-Worker vs Cluster Aggregate Memory at n=4096
     max_n = df_strong["matrix_size"].max()
-    mem_sub = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["matrix_size"] == max_n)].sort_values("num_workers")
+    mem_sub = df_strong[(df_strong["method"] == "Distributed_MPI_Vectorized") & (df_strong["matrix_size"] == max_n)].sort_values(["num_workers", "num_nodes"])
     if not mem_sub.empty:
         x = np.arange(len(mem_sub))
         lbls = [f"M={int(r.num_nodes)}\nP={int(r.num_workers)}" for _, r in mem_sub.iterrows()]
@@ -285,9 +299,9 @@ def main():
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     FIG_DIR.mkdir(parents=True, exist_ok=True)
 
-    df_base = pd.read_csv(RAW_DIR / "node0_baselines.csv")
-    df_strong_raw = pd.read_csv(RAW_DIR / "strong_scaling.csv")
-    df_weak_raw = pd.read_csv(RAW_DIR / "weak_scaling.csv")
+    df_base = pd.read_csv(RAW_DIR / "node0_baselines.csv", keep_default_na=False)
+    df_strong_raw = pd.read_csv(RAW_DIR / "strong_scaling.csv", keep_default_na=False)
+    df_weak_raw = pd.read_csv(RAW_DIR / "weak_scaling.csv", keep_default_na=False)
 
     df_base_sum = summarize_baselines(df_base)
     df_strong_sum = summarize_mpi(df_strong_raw, df_base_sum, "strong_summary.csv", is_weak=False)
