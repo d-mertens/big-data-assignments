@@ -22,8 +22,12 @@
 \setlist{nosep,leftmargin=1.4em}
 \setlength{\parskip}{2.6pt}
 \setlength{\parindent}{0pt}
-\setlength{\textfloatsep}{9pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{14pt plus 2pt minus 2pt}
 \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
 
 \title{\vspace{-1.0cm}\Large\textbf{Task Scheduling and Dependency Graphs: Topological Sorting,\\ Storage Layout, and Cycle Detection}\\[4pt]
 \large Big Data (2026--2027), Voluntary Task 2: Graphs in Big Data (Variant 5)}
@@ -49,7 +53,7 @@ Two algorithms compute a topological ordering in $O(V + E)$ time and $O(V)$ auxi
 \end{itemize}
 In sparse graphs where $E = O(V)$, both algorithms take $O(V)$ time. In dense graphs where $E = \Theta(V^2)$, both take $O(V^2)$ time. To illustrate scheduling output before scaling up, Table~\ref{tab:etl} and Figure~\ref{fig:etl} summarize an 8-task ETL pipeline DAG ($V = 8, E = 10$) with edges T0$\to$\{T1, T2\}, T1$\to$T3, T2$\to$\{T3, T4\}, T3$\to$T5, T4$\to$\{T5, T6\}, and \{T5, T6\}$\to$T7.
 
-\begin{table}[htbp]
+\begin{table}[htb]
 \centering
 \caption{Output of Kahn's algorithm and iterative three-color DFS on the 8-task ETL example, with and without the cycle-creating edge T7\_Publish $\to$ T2\_ParseEvents.}
 \label{tab:etl}
@@ -68,7 +72,7 @@ Cyclic (+T7$\to$T2), DFS ($6$ scans) & Cycle detected; witness T3 $\to$ T5 $\to$
 \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[htb]
 \centering
 \includegraphics[width=0.86\linewidth]{figures/fig0_etl_dag_example.png}
 \caption{The 8-task ETL pipeline DAG arranged across Kahn's five parallel stages. Adding the dashed edge T7 $\to$ T2 leaves T0 and T1 schedulable while blocking T2--T7, forming the DFS witness cycle T3 $\to$ T5 $\to$ T7 $\to$ T2 $\to$ T3.}
@@ -89,7 +93,7 @@ Benchmarks ran on an Apple M4 ($4$ performance cores with $128\,\text{KiB}$ L1d 
 
 Table~\ref{tab:scaling} and Figure~\ref{fig:scaling} summarize CSR runtime scaling across sparse and dense DAGs. On dense graphs ($V = 250$ to $8\text{k}$), empirical exponents against $V$ stay close to $2.0$ ($b = 1.85\text{--}1.98$ for DFS; $b = 2.09\text{--}2.35$ for Kahn), matching $E = \Theta(V^2)$. Measured against $V + E$, dense DFS sits near $1.0$ ($b = 0.93\text{--}0.99$, $R^2 \ge 0.999$).
 
-\begin{table}[htbp]
+\begin{table}[htb]
 \centering
 \caption{CSR scaling summary on acyclic DAGs. Log-log slopes $b$ and $R^2$ are fit for $V \ge 10\text{k}$ (sparse) and $V \ge 500$ (dense). Column $\text{ns}/(V{+}E)$ reports median runtime per unit theoretical work at the largest tested $V$.}
 \label{tab:scaling}
@@ -114,28 +118,28 @@ Dense & $p=0.50$ & DFS & $8{,}000$ & $15{,}995{,}549$ & $10.44$ & $1.980$ & $0.9
 \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[htb]
 \centering
-\includegraphics[width=0.78\linewidth]{figures/fig1_sparse_vs_dense_scaling.png}
+\includegraphics[width=0.82\linewidth]{figures/fig1_sparse_vs_dense_scaling.png}
 \caption{CSR runtime scaling across graph sizes (median with IQR error bars). \textbf{(a)}~Sparse DAGs ($d = 4, 16$, $E \approx dV$). \textbf{(b)}~Dense DAGs ($p = 0.05, 0.25, 0.50$, $E \approx pV^2/2$).}
 \label{fig:scaling}
 \end{figure}
 
 Comparing two configurations with the same edge count ($E \approx 8.0\text{M}$) highlights the gap between $O(V + E)$ theory and observed latency. Sparse $d = 16$ ($V = 500\text{k}$) takes $82.09\,\text{ms}$ for Kahn and $48.99\,\text{ms}$ for DFS ($9.66$ and $5.76\,\text{ns}/(V{+}E)$). Dense $p = 0.25$ ($V = 8\text{k}$) processes the same $8.0\text{M}$ edges in $17.96\,\text{ms}$ and $5.12\,\text{ms}$ ($2.24$ and $0.64\,\text{ns}/(V{+}E)$), roughly $4.6\text{--}9.6\times$ faster per edge. At $V = 8\text{k}$, per-vertex arrays (\texttt{color}, \texttt{in\_deg}, \texttt{level}) take $8\text{--}32\,\text{KiB}$ and remain inside the $128\,\text{KiB}$ L1d cache. At $V = 500\text{k}$, those same arrays span $0.5\text{--}2.0\,\text{MiB}$ each, so random neighbor lookups miss L1d and push sparse slopes up to $b = 1.24\text{--}1.33$. Across all acyclic runs, DFS beats Kahn because Kahn scans all $E$ edges twice (first to compute \texttt{in\_deg}, then during peeling) and updates \texttt{level[v]} on every relaxation.
 
-\begin{figure}[htbp]
+Figure~\ref{fig:storage} quantifies the representation trade-off. In analytical structure bytes, linked adjacency lists require $3.67\times$ more memory than CSR on sparse DAGs ($d = 16$: $125.85$ vs.\ $34.32\,\text{MiB}$ at $V = 500\text{k}$) and $3.99\times$ more on dense DAGs ($p = 0.25$: $122.18$ vs.\ $30.59\,\text{MiB}$ at $V = 8\text{k}$), since each edge stores a $4$-byte ID plus $4$-byte padding and an $8$-byte \texttt{next} pointer. Measured peak RSS reflects the same gap after fixed runtime overhead: $2.65\times$ higher for sparse ($135.56$ vs.\ $51.22\,\text{MiB}$) and $3.84\times$ higher for dense ($124.28$ vs.\ $32.36\,\text{MiB}$). Traversal latency shows a matching penalty from pointer chasing across heap-allocated nodes: on sparse $d = 16$, CSR runs $2.27\text{--}4.25\times$ faster for Kahn (peaking at $29.38$ vs.\ $8.98\,\text{ns}/(V{+}E)$ at $V = 500\text{k}$) and $2.28\text{--}3.55\times$ faster for DFS. On dense $p = 0.25$, CSR runs $1.87\text{--}2.54\times$ faster for Kahn and $1.21\text{--}2.99\times$ faster for DFS.
+
+\begin{figure}[htb]
 \centering
-\includegraphics[width=0.78\linewidth]{figures/fig2_storage_memory_and_speed.png}
+\includegraphics[width=0.82\linewidth]{figures/fig2_storage_memory_and_speed.png}
 \caption{Isolated-process comparison of CSR and linked adjacency list. \textbf{(a)}~Peak RSS and CSR analytical bytes vs.\ edge count $E$. \textbf{(b)}~Runtime per unit work $\text{ns}/(V{+}E)$ on sparse DAGs ($d = 16$).}
 \label{fig:storage}
 \end{figure}
 
-Figure~\ref{fig:storage} quantifies the representation trade-off. In analytical structure bytes, linked adjacency lists require $3.67\times$ more memory than CSR on sparse DAGs ($d = 16$: $125.85$ vs.\ $34.32\,\text{MiB}$ at $V = 500\text{k}$) and $3.99\times$ more on dense DAGs ($p = 0.25$: $122.18$ vs.\ $30.59\,\text{MiB}$ at $V = 8\text{k}$), since each edge stores a $4$-byte ID plus $4$-byte padding and an $8$-byte \texttt{next} pointer. Measured peak RSS reflects the same gap after fixed runtime overhead: $2.65\times$ higher for sparse ($135.56$ vs.\ $51.22\,\text{MiB}$) and $3.84\times$ higher for dense ($124.28$ vs.\ $32.36\,\text{MiB}$). Traversal latency shows a matching penalty from pointer chasing across heap-allocated nodes: on sparse $d = 16$, CSR runs $2.27\text{--}4.25\times$ faster for Kahn (peaking at $29.38$ vs.\ $8.98\,\text{ns}/(V{+}E)$ at $V = 500\text{k}$) and $2.28\text{--}3.55\times$ faster for DFS. On dense $p = 0.25$, CSR runs $1.87\text{--}2.54\times$ faster for Kahn and $1.21\text{--}2.99\times$ faster for DFS.
-
 \section{Cycle Injection and Detection Performance}
 Both algorithms achieved a $100\%$ detection rate across all $120$ cyclic trials ($75$ in the count sweep and $45$ in the placement sweep; $V = 200\text{k}, d = 8$, $E \approx 1.6\text{M}$) and $0\%$ false positives on the $15$ acyclic baselines. Every witness cycle reported by DFS passed edge-by-edge validation. Table~\ref{tab:cycles} and Figure~\ref{fig:cycles} summarize runtime and work performed before detection.
 
-\begin{table}[htbp]
+\begin{table}[htb]
 \centering
 \caption{Cycle detection summary ($V = 200\text{k}$, $d = 8$, $15$ random seeds per row). Edges scanned is expressed as a fraction of $E$; Kahn can reach $2.0$ because it builds \texttt{in\_deg} before peeling. Witness length applies to DFS.}
 \label{tab:cycles}
@@ -159,7 +163,7 @@ Late ($80\text{--}100\%$) & $1$ & $11.24$ & $0.206$ & $54.6\times$ & $100.0\%$ &
 \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[htb]
 \centering
 \includegraphics[width=0.84\linewidth]{figures/fig3_cycle_detection.png}
 \caption{Cycle detection behavior ($V = 200\text{k}, d = 8$, $15$ seeds). \textbf{(a)}~Median runtime vs.\ injected cycle count $k$ on a log scale (IQR error bars). \textbf{(b)}~Median fraction of vertices processed for a single cycle ($k = 1$) across rank bands.}
