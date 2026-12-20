@@ -17,6 +17,14 @@
 
 ---
 
+## Voluntary Tasks
+
+| Task | Focus | Report | Details |
+| :--- | :--- | :--- | :--- |
+| **Big-O Notation (Variant 2)** | Scaling Limits in Practice: Radix, Merge & Insertion Sort (Java) | [Report PDF](voluntary-tasks/big-o/report/BigO_Report_DennisMertens.pdf) | [voluntary-tasks/big-o/README.md](voluntary-tasks/big-o/README.md) |
+
+---
+
 ## Repository Structure
 
 ```text
@@ -56,6 +64,15 @@ big-data-assignments/
 │   ├── Makefile                           # Assignment 4 build, verify, analyze & report
 │   └── README.md                          # Assignment 4 reproduction guide
 │
+├── voluntary-tasks/                       # Optional voluntary course tasks
+│   └── big-o/                             # Big-O Variant 2: Scaling Limits in Practice (Java)
+│       ├── src/                           # Sorting kernels, verifier, System.nanoTime() harness
+│       ├── scripts/                       # Benchmark orchestrator & plotting scripts
+│       ├── data/                          # Raw & processed CSVs + environment metadata
+│       ├── report/                        # Concise 4-page LaTeX report & figures
+│       ├── Makefile                       # Build, verify, benchmark, analyze & report
+│       └── README.md                      # Reproduction guide
+│
 ├── Assignment01_Report_DennisMertens.pdf  # Submitted report for Assignment 1
 ├── Assignment02_Report_DennisMertens.pdf  # Submitted report for Assignment 2
 ├── Assignment03_Report_DennisMertens.pdf  # Submitted report for Assignment 3
@@ -83,6 +100,8 @@ make verify-a1    # Verify Assignment 1 (C & Java)
 make verify-a2    # Verify Assignment 2 (Dense & Sparse C)
 make verify-a3    # Verify Assignment 3 (Pthreads & SIMD)
 make verify-a4    # Verify Assignment 4 (Local OpenMPI correctness tests)
+make v-bigo       # Build Voluntary Task 1 (Big-O Notation, Java)
+make verify-v-bigo # Verify Voluntary Task 1 (Big-O correctness & op counts)
 make clean        # Remove build artifacts across all assignments
 ```
 
@@ -98,3 +117,4 @@ Detailed reproduction instructions, hardware/environment specifications, and ana
 - [Assignment 2 README](assignment-2/README.md)
 - [Assignment 3 README](assignment-3/README.md)
 - [Assignment 4 README](assignment-4/README.md)
+- [Voluntary Task 1 — Big-O Notation README](voluntary-tasks/big-o/README.md)

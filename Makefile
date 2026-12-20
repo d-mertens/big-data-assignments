@@ -1,4 +1,4 @@
-.PHONY: all a1 a2 a3 a4 verify-a1 verify-a2 verify-a3 verify-a4 clean-a1 clean-a2 clean-a3 clean-a4 clean help
+.PHONY: all a1 a2 a3 a4 v-bigo verify-a1 verify-a2 verify-a3 verify-a4 verify-v-bigo clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean help
 
 all: a1 a2 a3 a4
 
@@ -14,6 +14,9 @@ a3:
 a4:
 	$(MAKE) -C assignment-4 all
 
+v-bigo:
+	$(MAKE) -C voluntary-tasks/big-o all
+
 verify-a1:
 	$(MAKE) -C assignment-1 verify
 
@@ -25,6 +28,9 @@ verify-a3:
 
 verify-a4:
 	$(MAKE) -C assignment-4 verify
+
+verify-v-bigo:
+	$(MAKE) -C voluntary-tasks/big-o verify
 
 clean-a1:
 	$(MAKE) -C assignment-1 clean
@@ -38,7 +44,10 @@ clean-a3:
 clean-a4:
 	$(MAKE) -C assignment-4 clean
 
-clean: clean-a1 clean-a2 clean-a3 clean-a4
+clean-v-bigo:
+	$(MAKE) -C voluntary-tasks/big-o clean
+
+clean: clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo
 
 help:
 	@echo "Big Data Individual Assignments"
@@ -50,5 +59,7 @@ help:
 	@echo "  make verify-a1 - Run correctness tests for Assignment 1"
 	@echo "  make verify-a2 - Run correctness tests for Assignment 2"
 	@echo "  make verify-a3 - Run correctness tests for Assignment 3"
-	@echo "  make verify-a4 - Run correctness tests for Assignment 4"
-	@echo "  make clean     - Remove all build artifacts across assignments"
+	@echo "  make verify-a4     - Run correctness tests for Assignment 4"
+	@echo "  make v-bigo        - Build Voluntary Task 1 (Big-O Notation, Java)"
+	@echo "  make verify-v-bigo - Run correctness & op-count tests for Big-O task"
+	@echo "  make clean         - Remove all build artifacts across assignments"

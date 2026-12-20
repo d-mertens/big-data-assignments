@@ -1,0 +1,170 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.65cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{enumitem}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black,
+    citecolor=blue!60!black
+}
+
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\setlist{nosep,leftmargin=1.4em}
+\setlength{\parskip}{2.8pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{9pt plus 2pt minus 2pt}
+
+\title{\vspace{-1.0cm}\Large\textbf{Scaling Limits in Practice: Empirical vs.\ Theoretical Growth\\ of Sorting Algorithms on the JVM}\\[4pt]
+\large Big Data (2026--2027), Voluntary Task 1: Big-O Notation (Variant 2)}
+\author{\textbf{Dennis Mertens} \\
+\small Repository: \url{https://github.com/d-mertens/big-data-assignments/tree/main/voluntary-tasks/big-o}}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-0.7cm}
+
+\begin{abstract}
+\noindent Asymptotic notation describes how runtime grows as input size $n$ increases, whereas real runs stop at limits set by caches, heap size, and JIT compilation. This report measures the maximum feasible input size $n_{\max}$ under three time budgets ($0.1\,\text{s}$, $1.0\,\text{s}$, and $5.0\,\text{s}$) for three sorting algorithms in Java: 4-pass LSD Radix Sort ($O(n)$), top-down Merge Sort ($O(n \log n)$), and in-place Insertion Sort ($O(n^2)$). Measurements use \texttt{System.nanoTime()} on an Apple M4 running OpenJDK~11.0.25. Merge Sort and Insertion Sort match theoretical budget-scaling ratios within $1.2\%$, reaching $n_{\max}(5.0\,\text{s}) = 54.53\text{M}$ and $352.3\text{k}$ elements. LSD Radix Sort reaches the configured memory cap of $450\text{M}$ integers ($5.16\,\text{GiB}$ heap) in $1.64\,\text{s}$, so available memory stops it before the $5.0\,\text{s}$ timer does. Additional runs measure normalized work cost, cold JVM startup, and input-order sensitivity. These runs show power-of-two cache-set aliasing in Radix Sort ($+66.6\%$ runtime for $+0.79\%$ elements at $2^{28}$), HotSpot C2 warm-up slowdowns of $2.2\text{--}3.3\times$, and slower Radix Sort execution on sorted inputs due to repeated updates to a single histogram bucket.
+\end{abstract}
+
+\section{Introduction and Asymptotic Framework}
+Asymptotic analysis groups a non-negative cost function $T(n)$ by dropping constant factors and lower-order terms. Formally, $T(n) = O(f(n))$ if constants $c > 0$ and $n_0 \ge 1$ exist such that $T(n) \le c\,f(n)$ for all $n \ge n_0$ (upper bound). Similarly, $T(n) = \Omega(f(n))$ if $T(n) \ge c\,f(n)$ (lower bound), and $T(n) = \Theta(f(n))$ when both hold (tight bound). Because runtime can vary with input order, bounds are reported separately for best (most favorable), average (random permutation), and worst (adversarial) inputs.
+
+All three algorithms perform the same task: sorting 32-bit signed \texttt{int[]} arrays in ascending order. Table~\ref{tab:algorithms} lists their bounds and exact operation counts at $n = 32{,}000$. Each implementation passes 204 correctness checks against \texttt{Arrays.sort()}, covering signed integer extremes, duplicates, and operation-count identities. Operation counting lives in separate methods so counter updates do not affect timed runs.
+
+\begin{table}[htbp]
+\centering
+\caption{Selected sorting algorithms, asymptotic time/space bounds, and exact counted operations at $n = 32{,}000$ (separate instrumented pass; LSD Radix Sort uses $d = 4$ byte passes with radix $k = 256$).}
+\label{tab:algorithms}
+\footnotesize
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Algorithm} & \textbf{Best} & \textbf{Avg.} & \textbf{Worst} & \textbf{Aux.\ Space} & \textbf{Dist.} & \textbf{Comparisons} & \textbf{Array Writes} \\
+\midrule
+LSD Radix Sort & $\Theta(d(n{+}k))$ & $\Theta(d(n{+}k))$ & $\Theta(d(n{+}k))$ & $\Theta(n{+}k)$ & Random & $0$ & $128{,}000$ ($4.00n$) \\
+& \multicolumn{3}{c}{(fixed $d{=}4, k{=}256 \Rightarrow \Theta(n)$)} & ($4n{+}1\text{k}$ B) & Sorted & $0$ & $128{,}000$ ($4.00n$) \\
+& & & & & Reversed & $0$ & $128{,}000$ ($4.00n$) \\
+\midrule
+Merge Sort & $\Theta(n\log n)$ & $\Theta(n\log n)$ & $\Theta(n\log n)$ & $\Theta(n)$ & Random & $438{,}505$ & $958{,}464$ ($29.95n$) \\
+(top-down) & & & & ($4n$ B) & Sorted & $241{,}408$ & $958{,}464$ ($29.95n$) \\
+& & & & & Reversed & $237{,}824$ & $958{,}464$ ($29.95n$) \\
+\midrule
+Insertion Sort & $\Theta(n)$ & $\Theta(n^2)$ & $\Theta(n^2)$ & $\Theta(1)$ & Random & $255{,}533{,}636$ & $255{,}533{,}646$ ($7{,}985n$) \\
+(in-place) & & & & (const.) & Sorted & $31{,}999$ & $31{,}999$ ($1.00n$) \\
+& & & & & Reversed & $511{,}984{,}000$ & $512{,}015{,}999$ ($16{,}000n$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The instrumented methods count the core work of each algorithm:
+\begin{itemize}
+    \item \textbf{LSD Radix Sort:} performs $0$ key comparisons, $4n$ scatter writes across alternating \texttt{src} and \texttt{dst} buffers (so pass~4 writes back into the input array), and $8n$ element visits over four counting and four scatter passes. In pass~3 (most significant byte), XOR with \texttt{0x80} keeps signed 32-bit values in ascending order.
+    \item \textbf{Merge Sort:} allocates one \texttt{int[n]} scratch array at entry and omits any insertion-sort cutoff. At $n = 32{,}000$, array writes ($958{,}464 = 2\sum \text{merge lengths}$, covering the copy into \texttt{aux} and the write back to \texttt{a}) stay identical across input orders. Element comparisons drop by $45\%$ on sorted and reversed inputs because one half finishes early.
+    \item \textbf{Insertion Sort:} counts comparisons (\texttt{a[j] > key}) and array writes (shifts plus final placement). Sorted input takes $n - 1 = 31{,}999$ comparisons and $0$ shifts. Reversed input takes $n(n-1)/2 = 511{,}984{,}000$ comparisons.
+\end{itemize}
+
+\section{Experimental Setup and Measurement Protocol}
+All runs executed locally on an Apple M4 (10 cores: 4 performance cores with $128\,\text{KiB}$ L1d and $16\,\text{MiB}$ shared L2 cache, and 6 efficiency cores with $64\,\text{KiB}$ L1d and $4\,\text{MiB}$ L2; $24\,\text{GiB}$ unified RAM; macOS~27.3 arm64). Java code ran on OpenJDK~11.0.25 (Eclipse Temurin, HotSpot 64-Bit Server VM) with flags \texttt{-Xms1g -Xmx10g}.
+
+The benchmark harness applies four measurement controls:
+\begin{itemize}
+    \item \textbf{Timing:} Each call wraps only the sorting method with \texttt{System.nanoTime()}. Input copying (\texttt{System.arraycopy}), sortedness checks, and a linear XOR checksum stored into a \texttt{volatile} sink (to prevent dead-code elimination) run outside the timed section. GC counts and pause times are read via \texttt{GarbageCollectorMXBean}, and \texttt{System.gc()} runs between sizes when $n \ge 10^6$.
+    \item \textbf{Warm-up:} Before each sweep, HotSpot runs 10 warm-up calls at $n = 4{,}096$ and 5 calls at $n = 16{,}384$. Measured points use $9$ repetitions when an untimed probe takes under $20\,\text{ms}$, $5$ under $0.5\,\text{s}$, and $3$ otherwise. Results report the median and interquartile range (IQR).
+    \item \textbf{Search for $n_{\max}$:} Input size starts at $n = 1{,}024$ and doubles until the median passes $5.0\,\text{s}$ or hits a cap of $N_{\max} = 450{,}000{,}000$ elements ($3.35\,\text{GiB}$ for two \texttt{int[]} arrays before G1GC overhead). For each budget $B \in \{0.1, 1.0, 5.0\}\,\text{s}$, six binary-search steps narrow the bracket $[\text{lo}, \text{hi}]$ to about $1.5\%$.
+    \item \textbf{Process isolation:} Early tests showed that running Insertion Sort on sorted input first slowed later random runs by $3.17\times$ inside the same JVM due to JIT branch-profile skew. To avoid cross-case interference, each of the 9 $(\text{algorithm}, \text{distribution})$ pairs and each of the 3 cold-start JIT runs (30 un-warmed calls) executed in a fresh JVM process.
+\end{itemize}
+
+\section{Empirical Scaling Limits (\texorpdfstring{$n_{\max}$}{n\_max}) vs.\ Theoretical Predictions}
+Table~\ref{tab:nmax} and Figure~\ref{fig:scaling} compare measured $n_{\max}$ values against two theoretical references. First, L2-calibrated extrapolation computes $c = T_{\text{med}}(n_0)/f(n_0)$ at an L2-resident size ($n_0 = 65{,}536$ for Radix and Merge; $n_0 = 8{,}192$ for Insertion) and solves $c\,f(n_{\text{pred}}) = B$. Second, budget-scaling ratios compare observed $n_{\max}(B_2)/n_{\max}(B_1)$ against the theoretical factor when the budget grows by $10\times$ ($0.1 \to 1.0\,\text{s}$) and $5\times$ ($1.0 \to 5.0\,\text{s}$).
+
+\begin{table}[htbp]
+\centering
+\caption{Maximum feasible input size $n_{\max}$ on random 32-bit integers versus L2-calibrated predictions and theoretical budget-scaling ratios. Empirical log-log slopes $b$ and $R^2$ are fit over power-of-two sweep points with $n \ge n_0$. Asterisk ($^*$) indicates hitting the $450\text{M}$ memory safety cap before exhausting the $5.0\,\text{s}$ budget.}
+\label{tab:nmax}
+\footnotesize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lrrcrrrrrc@{}}
+\toprule
+\textbf{Algorithm} & \textbf{Budget} & \textbf{Obs.\ $n_{\max}$} & \textbf{Med.\ (s)} & \textbf{Pred.\ $n_{\max}$} & \textbf{Obs/Pred} & \textbf{Obs.\ Ratio} & \textbf{Theo.\ Ratio} & \textbf{GC} & \textbf{Heap} \\
+\midrule
+LSD Radix & $0.1\,\text{s}$ & $28{,}049{,}408$ & $0.0999$ & $24{,}434{,}767$ & $1.15\times$ & -- & -- & $2$ & $434\,\text{MB}$ \\
+($b{=}1.035$, & $1.0\,\text{s}$ & $266{,}338{,}304$ & $0.9422$ & $244{,}347{,}670$ & $1.09\times$ & $9.50\times$ & $10.00\times$ & $3$ & $3.06\,\text{GB}$ \\
+$R^2{=}0.9979$) & $5.0\,\text{s}$ & $450{,}000{,}000^*$ & $1.6440$ & $1{,}221{,}738{,}352$ & $0.37\times^*$ & $1.69\times^*$ & $5.00\times$ & $3$ & $5.16\,\text{GB}$ \\
+\midrule
+Merge Sort & $0.1\,\text{s}$ & $1{,}343{,}488$ & $0.0985$ & $1{,}319{,}830$ & $1.02\times$ & -- & -- & $0$ & $50\,\text{MB}$ \\
+($b{=}1.065$, & $1.0\,\text{s}$ & $11{,}796{,}480$ & $0.9921$ & $11{,}444{,}272$ & $1.03\times$ & $8.78\times$ & $8.67\times$ & $0$ & $278\,\text{MB}$ \\
+$R^2{=}0.99999$) & $5.0\,\text{s}$ & $54{,}525{,}952$ & $4.9865$ & $52{,}327{,}523$ & $1.04\times$ & $4.62\times$ & $4.57\times$ & $3$ & $632\,\text{MB}$ \\
+\midrule
+Insertion Sort & $0.1\,\text{s}$ & $49{,}664$ & $0.0983$ & $49{,}923$ & $0.99\times$ & -- & -- & $0$ & $15\,\text{MB}$ \\
+($b{=}2.002$, & $1.0\,\text{s}$ & $155{,}648$ & $0.9754$ & $157{,}871$ & $0.99\times$ & $3.13\times$ & $3.16\times$ & $0$ & $21\,\text{MB}$ \\
+$R^2{=}0.99999$) & $5.0\,\text{s}$ & $352{,}256$ & $4.9938$ & $353{,}010$ & $1.00\times$ & $2.26\times$ & $2.24\times$ & $0$ & $44\,\text{MB}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.74\linewidth]{figures/fig1_scaling_and_budgets.png}
+\caption{Log-log scaling curves (power-of-two sweep points with IQR error bars) and binary-search-refined $n_{\max}$ values across the $0.1\,\text{s}$, $1.0\,\text{s}$, and $5.0\,\text{s}$ budgets on random 32-bit integers. Vertical dotted lines mark Apple M4 P-core L1d ($128\,\text{KiB}$) and L2 ($16\,\text{MiB}$) capacities assuming an $8\,\text{B}$/element two-array working set.}
+\label{fig:scaling}
+\end{figure}
+
+The gap between classes widens quickly as the time budget grows. With $5.0\,\text{s}$, Insertion Sort reaches $352{,}256$ elements: raising the budget $50\times$ (from $0.1\,\text{s}$ to $5.0\,\text{s}$) increases $n_{\max}$ by $7.09\times \approx \sqrt{50}$. Merge Sort reaches $54.53\text{M}$ elements ($155\times$ larger than Insertion Sort), with budget-scaling ratios ($8.78\times$ and $4.62\times$) within $1.2\%$ of the exact inversion of $n \log_2 n$ ($8.67\times$ and $4.57\times$). LSD Radix Sort processes $20.9\times$ more elements than Merge Sort at $0.1\,\text{s}$ ($28.05\text{M}$ vs.\ $1.34\text{M}$) and $22.6\times$ more at $1.0\,\text{s}$ ($266.34\text{M}$ vs.\ $11.80\text{M}$). At $5.0\,\text{s}$, extrapolating gives $1.22\text{B}$ elements, which would need nearly $10\,\text{GiB}$ just for the input and scratch arrays before any G1GC headroom. Radix Sort therefore hits the $450\text{M}$ safety cap in $1.64\,\text{s}$ ($5.16\,\text{GiB}$ heap used), making RAM capacity the practical limit for this algorithm on the test machine.
+
+\section{Discrepancies Between Theory and Practice}
+
+\subsection{Cache Hierarchy, Memory Bandwidth, and Power-of-Two Aliasing}
+Figure~\ref{fig:cache_jit}(a) plots normalized time per theoretical work unit ($T(n)/f(n)$, relative to each algorithm's L2 baseline $= 1.0$) for C2-warmed sizes ($n \ge 16{,}384$). Two patterns appear:
+\begin{itemize}
+    \item \textbf{Flat cost for Insertion and Merge Sort:} Insertion Sort stays near $1.00\times$ across all tested sizes because its $O(1)$ auxiliary space keeps even $n = 352\text{k}$ ($1.4\,\text{MiB}$) inside the $16\,\text{MiB}$ L2 cache. Merge Sort remains between $0.95\times$ and $1.00\times$ past L2 into unified DRAM because sequential \texttt{arraycopy} calls and two-stream merges work well with hardware prefetching.
+    \item \textbf{Power-of-two aliasing in Radix Sort:} The non-power-of-two binary-search points (open circles at $25\text{--}28\text{M}$, $235\text{--}266\text{M}$, and $450\text{M}$) stay at $0.86\text{--}0.90\times$ ($3.54\text{--}3.65\,\text{ns/elem}$), slightly below the $65{,}536$-element baseline ($4.09\,\text{ns/elem}$), which accounts for $\text{Obs/Pred} > 1.0$ in Table~\ref{tab:nmax}. At exact powers of two $n \in \{2^{25}, 2^{26}, 2^{27}, 2^{28}\}$, normalized time rises to $1.21\text{--}1.43\times$ ($4.94\text{--}5.85\,\text{ns/elem}$). Between $n = 266{,}338{,}304$ ($0.942\,\text{s}$) and $n = 268{,}435{,}456$ ($1.570\,\text{s}$, IQR $0.381\,\text{s}$), runtime jumps by $66.6\%$ for $0.79\%$ more elements. Both points recorded $3$ GC events totaling $1\text{--}2\,\text{ms}$, so GC pauses explain very little of the $628\,\text{ms}$ gap. The slowdown comes from 256-bucket scattering across power-of-two-aligned buffers, which triggers cache-set, bank, and TLB contention once the working set exceeds L2. This behavior also explains Radix Sort's lower $R^2$ ($0.9979$ vs.\ $0.99999$) and its $9.50\times$ ratio at $1.0\,\text{s}$, where $2^{28}$ capped the search bracket.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.80\linewidth]{figures/fig2_normalized_cache_and_jit.png}
+\caption{\textbf{(a)}~Normalized time per theoretical operation $T(n)/f(n)$ relative to each algorithm's L2 baseline ($n_0 = 65{,}536$ for Radix/Merge; $8{,}192$ for Insertion). Open circles show non-power-of-two binary-search points for Radix Sort, showing power-of-two aliasing above $16\text{M}$. \textbf{(b)}~Fresh-JVM invocation time relative to steady state (median of invocations~20--30) without prior warm-up.}
+\label{fig:cache_jit}
+\end{figure}
+
+\subsection{HotSpot JIT Warm-Up and Garbage Collection}
+Figure~\ref{fig:cache_jit}(b) tracks the first 30 calls of each algorithm in a fresh JVM with no prior warm-up and zero GC events:
+\begin{itemize}
+    \item \textbf{Insertion Sort ($n = 25\text{k}$):} invocations~1--3 take $81.3$, $78.8$, and $78.2\,\text{ms}$, then invocation~4 drops to $24.8\,\text{ms}$ ($3.28\times$ faster) once HotSpot C2 compiles the nested loop.
+    \item \textbf{LSD Radix Sort ($n = 2\text{M}$):} invocation~1 takes $16.27\,\text{ms}$ compared to $7.40\,\text{ms}$ in steady state ($2.20\times$ slower), reaching steady speed on invocation~2. In Figure~\ref{fig:cache_jit}(a), the elevated values at $16\text{k}\text{--}32\text{k}$ ($1.12\text{--}1.28\times$) come from fixed per-pass setup ($\text{counts}[256]$ reset and prefix sum), which amortizes past $n \ge 64\text{k}$.
+    \item \textbf{Merge Sort ($n = 500\text{k}$):} invocation~1 is $1.06\times$ slower than steady state ($35.76\,\text{ms}$ vs.\ $33.64\,\text{ms}$) because its recursive calls cross HotSpot's compilation thresholds within the first run.
+\end{itemize}
+No GC events occurred during Insertion Sort runs or during Merge Sort below $33\text{M}$. Collections started once the per-call \texttt{int[n]} scratch array crossed G1GC's humongous-object threshold ($16\text{--}33\text{M}$ ints, or $64\text{--}128\,\text{MiB}$). Even at $n = 450\text{M}$, total GC pause time over 3 calls was $2\,\text{ms}$ ($<0.1\%$ of runtime), so memory footprint ($5.16\,\text{GiB}$ live heap) mattered much more than pause duration.
+
+\subsection{Input Distributions: Best, Average, and Worst Cases}
+With each $(\text{algorithm}, \text{distribution})$ pair isolated in its own JVM, input order changes both fixed-size runtime at $n = 100{,}000$ and $n_{\max}(0.1\,\text{s})$ (Figure~\ref{fig:cases}):
+\begin{itemize}
+    \item \textbf{Insertion Sort:} sorted input drops runtime at $n = 100\text{k}$ from $402.5\,\text{ms}$ (random) and $795.9\,\text{ms}$ (reversed) to $0.041\,\text{ms}$. That brings runtime under $O(n)$ behavior and clears the $50\text{M}$ test cap in $7.9\,\text{ms}$ at the $0.1\,\text{s}$ budget. Between random and reversed inputs, $n_{\max}(0.1\,\text{s})$ falls from $49{,}664$ to $35{,}328$, a factor of $1.406 \approx \sqrt{2}$ matching the $2\times$ increase in comparisons (Table~\ref{tab:algorithms}).
+    \item \textbf{Merge Sort:} complexity stays $\Theta(n \log n)$ for all orders, but sorted and reversed inputs run $3.3\text{--}3.7\times$ faster at $n = 100\text{k}$ ($1.82$ and $1.62\,\text{ms}$ vs.\ $6.00\,\text{ms}$ random). Their $n_{\max}(0.1\,\text{s})$ rises from $1.34\text{M}$ to $4.16\text{M}$ (sorted) and $4.78\text{M}$ (reversed), reflecting $45\%$ fewer comparisons and predictable branch outcomes during merges.
+    \item \textbf{LSD Radix Sort:} sorted and reversed inputs run $1.5\text{--}1.8\times$ slower at $n = 100\text{k}$ ($0.71$ and $0.62\,\text{ms}$ vs.\ $0.40\,\text{ms}$ random), cutting $n_{\max}(0.1\,\text{s})$ from $28.05\text{M}$ to $6.23\text{M}$ ($0.073\text{--}0.075\,\text{s}$). Because values $0 \ldots n{-}1$ share the same upper bytes in passes~2 and~3, every loop step increments the same counter (\texttt{counts[0]++}) and writes to one sequential position, causing repeated store-to-load forwarding stalls that do not occur with random bytes.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.80\linewidth]{figures/fig3_best_avg_worst_cases.png}
+\caption{Isolated-JVM input-distribution sensitivity across sorted, random, and reversed 32-bit integers. \textbf{(a)}~Median runtime at fixed $n = 100{,}000$ (log scale). \textbf{(b)}~Maximum feasible $n_{\max}$ under a $0.1\,\text{s}$ budget ($^*$sorted Insertion Sort capped at $50\text{M}$, running in $7.9\,\text{ms}$).}
+\label{fig:cases}
+\end{figure}
+
+\section{Conclusion}
+Measured scaling limits under fixed time budgets follow asymptotic predictions closely: at $5.0\,\text{s}$, $O(n^2)$ Insertion Sort reaches $352\text{k}$ elements, $O(n \log n)$ Merge Sort reaches $54.5\text{M}$, and $O(n)$ LSD Radix Sort reaches the $450\text{M}$ memory safety cap in $1.64\,\text{s}$. At the same time, hardware and JVM effects introduce large constant-factor differences that Big-O leaves out, including power-of-two cache-set aliasing ($+66.6\%$ at $2^{28}$), single-bucket store-forwarding stalls on sorted Radix inputs, $2.2\text{--}3.3\times$ cold-start C2 compilation overhead, and branch-profile skew when runs share a JVM. Estimating practical limits for large datasets therefore requires checking heap usage, cache behavior, and JVM warm-up alongside asymptotic complexity.
+
+\end{document}
