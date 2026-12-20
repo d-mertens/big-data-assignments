@@ -22,6 +22,7 @@
 | Task | Focus | Report | Details |
 | :--- | :--- | :--- | :--- |
 | **Big-O Notation (Variant 2)** | Scaling Limits in Practice: Radix, Merge & Insertion Sort (Java) | [Report PDF](voluntary-tasks/big-o/report/BigO_Report_DennisMertens.pdf) | [voluntary-tasks/big-o/README.md](voluntary-tasks/big-o/README.md) |
+| **Graphs in Big Data (Variant 5)** | Task Scheduling & DAGs: Kahn vs. DFS, CSR vs. AdjList, Cycles (C99) | [Report PDF](voluntary-tasks/graphs/report/Graphs_Report_DennisMertens.pdf) | [voluntary-tasks/graphs/README.md](voluntary-tasks/graphs/README.md) |
 
 ---
 
@@ -65,10 +66,17 @@ big-data-assignments/
 │   └── README.md                          # Assignment 4 reproduction guide
 │
 ├── voluntary-tasks/                       # Optional voluntary course tasks
-│   └── big-o/                             # Big-O Variant 2: Scaling Limits in Practice (Java)
-│       ├── src/                           # Sorting kernels, verifier, System.nanoTime() harness
+│   ├── big-o/                             # Big-O Variant 2: Scaling Limits in Practice (Java)
+│   │   ├── src/                           # Sorting kernels, verifier, System.nanoTime() harness
+│   │   ├── scripts/                       # Benchmark orchestrator & plotting scripts
+│   │   ├── data/                          # Raw & processed CSVs + environment metadata
+│   │   ├── report/                        # Concise 4-page LaTeX report & figures
+│   │   ├── Makefile                       # Build, verify, benchmark, analyze & report
+│   │   └── README.md                      # Reproduction guide
+│   └── graphs/                            # Graphs Variant 5: Task Scheduling & DAGs (C99)
+│       ├── src/                           # CSR/AdjList, Kahn & DFS, verifier, benchmark CLI
 │       ├── scripts/                       # Benchmark orchestrator & plotting scripts
-│       ├── data/                          # Raw & processed CSVs + environment metadata
+│       ├── data/                          # Raw & processed CSVs, example & environment metadata
 │       ├── report/                        # Concise 4-page LaTeX report & figures
 │       ├── Makefile                       # Build, verify, benchmark, analyze & report
 │       └── README.md                      # Reproduction guide
@@ -100,8 +108,10 @@ make verify-a1    # Verify Assignment 1 (C & Java)
 make verify-a2    # Verify Assignment 2 (Dense & Sparse C)
 make verify-a3    # Verify Assignment 3 (Pthreads & SIMD)
 make verify-a4    # Verify Assignment 4 (Local OpenMPI correctness tests)
-make v-bigo       # Build Voluntary Task 1 (Big-O Notation, Java)
-make verify-v-bigo # Verify Voluntary Task 1 (Big-O correctness & op counts)
+make v-bigo          # Build Voluntary Task 1 (Big-O Notation, Java)
+make verify-v-bigo   # Verify Voluntary Task 1 (Big-O correctness & op counts)
+make v-graphs        # Build Voluntary Task 2 (Graphs in Big Data, C99)
+make verify-v-graphs # Verify Voluntary Task 2 (DAG sort & cycle detection)
 make clean        # Remove build artifacts across all assignments
 ```
 
@@ -118,3 +128,4 @@ Detailed reproduction instructions, hardware/environment specifications, and ana
 - [Assignment 3 README](assignment-3/README.md)
 - [Assignment 4 README](assignment-4/README.md)
 - [Voluntary Task 1 — Big-O Notation README](voluntary-tasks/big-o/README.md)
+- [Voluntary Task 2 — Graphs in Big Data README](voluntary-tasks/graphs/README.md)

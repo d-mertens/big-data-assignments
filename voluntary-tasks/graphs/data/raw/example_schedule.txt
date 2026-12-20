@@ -1,0 +1,15 @@
+=== Acyclic 8-Task ETL DAG (V=8, E=10) ===
+Kahn has_cycle=0 processed=8 edges_scanned=20 num_levels=5
+Kahn topological order: T0_Ingest(L0) T2_ParseEvents(L1) T4_Aggregate(L2) T6_BuildReport(L3) T1_CleanLogs(L1) T3_JoinUsers(L2) T5_TrainModel(L3) T7_Publish(L4)
+Stages:
+  Stage 1: T0_Ingest
+  Stage 2: T1_CleanLogs T2_ParseEvents
+  Stage 3: T3_JoinUsers T4_Aggregate
+  Stage 4: T5_TrainModel T6_BuildReport
+  Stage 5: T7_Publish
+DFS has_cycle=0 processed=8 edges_scanned=10 order: T0_Ingest T2_ParseEvents T4_Aggregate T6_BuildReport T1_CleanLogs T3_JoinUsers T5_TrainModel T7_Publish
+
+=== Cyclic 8-Task ETL Graph (+ edge T7_Publish -> T2_ParseEvents) ===
+Kahn has_cycle=1 processed=2 blocked=6 edges_scanned=14
+Kahn scheduled before deadlock: T0_Ingest T1_CleanLogs
+DFS has_cycle=1 processed=6 edges_scanned=6 witness_len=5 cycle: T3_JoinUsers -> T5_TrainModel -> T7_Publish -> T2_ParseEvents -> T3_JoinUsers

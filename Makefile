@@ -1,4 +1,4 @@
-.PHONY: all a1 a2 a3 a4 v-bigo verify-a1 verify-a2 verify-a3 verify-a4 verify-v-bigo clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean help
+.PHONY: all a1 a2 a3 a4 v-bigo v-graphs verify-a1 verify-a2 verify-a3 verify-a4 verify-v-bigo verify-v-graphs clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs clean help
 
 all: a1 a2 a3 a4
 
@@ -17,6 +17,9 @@ a4:
 v-bigo:
 	$(MAKE) -C voluntary-tasks/big-o all
 
+v-graphs:
+	$(MAKE) -C voluntary-tasks/graphs all
+
 verify-a1:
 	$(MAKE) -C assignment-1 verify
 
@@ -31,6 +34,9 @@ verify-a4:
 
 verify-v-bigo:
 	$(MAKE) -C voluntary-tasks/big-o verify
+
+verify-v-graphs:
+	$(MAKE) -C voluntary-tasks/graphs verify
 
 clean-a1:
 	$(MAKE) -C assignment-1 clean
@@ -47,7 +53,10 @@ clean-a4:
 clean-v-bigo:
 	$(MAKE) -C voluntary-tasks/big-o clean
 
-clean: clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo
+clean-v-graphs:
+	$(MAKE) -C voluntary-tasks/graphs clean
+
+clean: clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs
 
 help:
 	@echo "Big Data Individual Assignments"
@@ -60,6 +69,8 @@ help:
 	@echo "  make verify-a2 - Run correctness tests for Assignment 2"
 	@echo "  make verify-a3 - Run correctness tests for Assignment 3"
 	@echo "  make verify-a4     - Run correctness tests for Assignment 4"
-	@echo "  make v-bigo        - Build Voluntary Task 1 (Big-O Notation, Java)"
-	@echo "  make verify-v-bigo - Run correctness & op-count tests for Big-O task"
+	@echo "  make v-bigo          - Build Voluntary Task 1 (Big-O Notation, Java)"
+	@echo "  make verify-v-bigo   - Run correctness & op-count tests for Big-O task"
+	@echo "  make v-graphs        - Build Voluntary Task 2 (Graphs in Big Data, C99)"
+	@echo "  make verify-v-graphs - Run correctness & cycle-detection tests for Graphs task"
 	@echo "  make clean         - Remove all build artifacts across assignments"

@@ -14,6 +14,8 @@
 **/dist_mpi_vector
 **/net_bench_mpi
 **/verify_mpi
+**/verify_graphs
+**/graph_bench
 *.o
 
 # Transient Azure cluster credentials & IPs
