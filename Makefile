@@ -1,4 +1,4 @@
-.PHONY: all a1 a2 a3 a4 v-bigo v-graphs verify-a1 verify-a2 verify-a3 verify-a4 verify-v-bigo verify-v-graphs clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs clean help
+.PHONY: all a1 a2 a3 a4 v-bigo v-graphs v-case-study verify-a1 verify-a2 verify-a3 verify-a4 verify-v-bigo verify-v-graphs verify-v-case-study clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs clean-v-case-study clean help
 
 all: a1 a2 a3 a4
 
@@ -20,6 +20,9 @@ v-bigo:
 v-graphs:
 	$(MAKE) -C voluntary-tasks/graphs all
 
+v-case-study:
+	$(MAKE) -C voluntary-tasks/case-study all
+
 verify-a1:
 	$(MAKE) -C assignment-1 verify
 
@@ -37,6 +40,9 @@ verify-v-bigo:
 
 verify-v-graphs:
 	$(MAKE) -C voluntary-tasks/graphs verify
+
+verify-v-case-study:
+	$(MAKE) -C voluntary-tasks/case-study verify
 
 clean-a1:
 	$(MAKE) -C assignment-1 clean
@@ -56,7 +62,10 @@ clean-v-bigo:
 clean-v-graphs:
 	$(MAKE) -C voluntary-tasks/graphs clean
 
-clean: clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs
+clean-v-case-study:
+	$(MAKE) -C voluntary-tasks/case-study clean
+
+clean: clean-a1 clean-a2 clean-a3 clean-a4 clean-v-bigo clean-v-graphs clean-v-case-study
 
 help:
 	@echo "Big Data Individual Assignments"
@@ -72,5 +81,7 @@ help:
 	@echo "  make v-bigo          - Build Voluntary Task 1 (Big-O Notation, Java)"
 	@echo "  make verify-v-bigo   - Run correctness & op-count tests for Big-O task"
 	@echo "  make v-graphs        - Build Voluntary Task 2 (Graphs in Big Data, C99)"
-	@echo "  make verify-v-graphs - Run correctness & cycle-detection tests for Graphs task"
+	@echo "  make verify-v-graphs     - Run correctness & cycle-detection tests for Graphs task"
+	@echo "  make v-case-study        - Build Voluntary Task 3 (Case Study 2, C99)"
+	@echo "  make verify-v-case-study - Run correctness checks for Case Study 2"
 	@echo "  make clean         - Remove all build artifacts across assignments"

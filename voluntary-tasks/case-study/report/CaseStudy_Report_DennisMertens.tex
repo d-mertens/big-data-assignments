@@ -1,0 +1,166 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.80cm,footskip=24pt]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black,
+    citecolor=blue!60!black
+}
+
+\captionsetup{font=small,labelfont=bf,skip=2pt}
+\setlist{nosep,leftmargin=1.4em}
+\titlespacing*{\section}{0pt}{10pt plus 2pt minus 1pt}{4pt}
+\setlength{\parskip}{2.4pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
+
+\begin{document}
+{\centering
+{\Large\textbf{Real-Time Medical Evaluation Platform: Emergency Data Flow,\\[2pt]
+Early Binding Trade-Offs, and Critical State Storage}}\\[4pt]
+{\large Big Data (2026--2027), Voluntary Task 3: Monitoring and Performance Engineering (Case 2)}\\[4pt]
+{\textbf{Dennis Mertens}}\\[2pt]
+{\small Repository: \url{https://github.com/d-mertens/big-data-assignments/tree/main/voluntary-tasks/case-study}}\par}
+\vspace{4pt}
+
+\begin{abstract}
+\noindent Case 2 describes a real-time monitoring platform for elderly patients that missed an emergency alert because it repeatedly recalculated vital-sign indicators over incoming streaming data. This report analyzes the incident and answers the three case-study questions using a tiered streaming architecture paired with a C99 simulation on an Apple M4 (Apple Clang 21.0.0). The simulation streams 1 Hz heart rate, oxygen saturation (SpO2), and systolic blood pressure readings across up to $25{,}000$ patients and rolling windows $W$ from $60$ to $3{,}600$ seconds, comparing Late Binding ($O(W)$ full-window recomputation per event) against Early Binding ($O(1)$ incremental state updates). At $W = 3{,}600$ s, Early Binding reduces median per-event latency from $6.81\,\mu\text{s}$ to $0.02\,\mu\text{s}$ ($340.5\times$) and increases single-core throughput from $142\text{k}$ to $57.7\text{M}$ events/s ($406\times$). A compact hot state of $72$ bytes per patient stores $25{,}000$ patients in $1.72\,\text{MiB}$, fitting inside L2 cache, whereas the raw $900$ s window ring requires $343.32\,\text{MiB}$. Rule-change rebuilds scale as $O(P \cdot W)$, taking $96.36\,\text{ms}$ at $P = 25{,}000, W = 1{,}800$ s, and timestamp-based slot reconciliation lowers alert mismatches under $10\%$ delayed packets from $162$ ($0.065\%$) to $51$ ($0.020\%$).
+\end{abstract}
+\vspace{-4pt}
+
+\section{Case Overview and Root-Cause Analysis}
+In Case 2, wearable sensors continuously emit vital signs for elderly patients into a streaming platform that must notify relatives or medical staff whenever measurements leave safe bounds. During a device failure, the system failed to emit an alert in time. Investigation traced the delay to the processing loop: the platform recalculated each indicator from raw historical readings as events arrived, creating processing lag under high data volume.
+
+In performance terms, per-event full-window recalculation has cost $O(W)$ for a sliding window of $W$ samples per patient. As the clinic grows to $P$ active patients or extends lookback windows to smooth noise, total compute grows as $O(P \cdot W)$ per second. When arrival rate exceeds service capacity, queues grow without bound and alert latency rises past clinical response targets.
+
+To test architectural fixes quantitatively, a C99 prototype simulates a $1\,\text{Hz}$ stream of 16-byte samples containing timestamp, heart rate (HR, $65\text{--}82$ bpm baseline), SpO2 ($96\text{--}98.5\%$), and systolic blood pressure (SBP, $115\text{--}135$ mmHg), injecting acute hypoxia, tachycardia, hypotension, or $>3\sigma$ deviations at roughly $0.25\%$. Each event computes rolling mean and standard deviation over window $W$, a weighted z-score risk metric ($0.35|z_{\text{HR}}| + 0.40\max(0, -z_{\text{SpO2}}) + 0.25|z_{\text{SBP}}|$), and three alert levels (OK, WARN, CRITICAL) with hard clinical limits ($\text{SpO2} < 90\%$, $\text{HR} < 45$ or $> 130$ bpm, $\text{SBP} < 90$ or $> 180$ mmHg).
+
+\section{Optimizing the Emergency Data Flow (Question 1)}
+Question 1 asks how to optimize the data flow so the system responds promptly during an emergency. Figure~\ref{fig:arch} shows the proposed tiered streaming and storage architecture, which separates latency-critical alerting from durable archival and offline analytics.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.68\linewidth,trim=15pt 14pt 12pt 12pt,clip]{figures/fig1_architecture.png}
+\caption{Proposed tiered streaming and storage architecture for Case 2. The synchronous upper path serves emergency alerts in $O(1)$ time, while the asynchronous lower path handles raw archival, audit logs, and versioned rule-change rebuilds.}
+\label{fig:arch}
+\end{figure}
+
+The data flow relies on four design choices:
+\begin{enumerate}[label=\arabic*)]
+    \item \textbf{Edge filtering and bypass:} Wearable gateways drop duplicate readings, tag malformed packets, and detect sensor dropouts via periodic heartbeats. For unambiguous hard-threshold breaches (such as $\text{SpO2} < 90\%$ or $\text{HR} > 130$ bpm), the edge sends an immediate priority event straight to the alert dispatcher, bypassing rolling-window analytics so a central backlog cannot block life-safety alarms.
+    \item \textbf{Partitioned ingestion:} A stream broker partitions telemetry by \texttt{patient\_id}. Partitioning preserves per-patient event order, keeps each patient's working state local to one processor node, and scales horizontally by adding partitions and workers as $P$ grows.
+    \item \textbf{Incremental stream processing:} Stateful workers maintain rolling sums and squared sums in memory using Early Binding, replacing $O(W)$ scans with $O(1)$ updates per event. A bounded watermark handles delayed packets from intermittent wireless links without stalling active alert dispatch.
+    \item \textbf{Split hot and cold paths:} Only the small materialized alert state updates synchronously on the critical path. Writing raw telemetry to an append-only archive, running cohort analytics, and computing rule backfills happen asynchronously on a separate cold path so batch I/O never competes with emergency alerts.
+\end{enumerate}
+
+\section{Early Binding: Trade-Offs and Empirical Evidence (Question 2)}
+Question 2 asks for the advantages and disadvantages of Early Binding in real-time monitoring. Early Binding updates derived indicators (rolling mean, variance, risk score, and alert state) at ingestion time, whereas Late Binding stores raw samples and computes indicators only when evaluated or queried. Table~\ref{tab:compare} summarizes the engineering trade-offs.
+
+\begin{table}[htb]
+\centering
+\caption{Architectural comparison of Late Binding and Early Binding for real-time vital-signs monitoring ($P$ patients, window $W$).}
+\label{tab:compare}
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Dimension} & \textbf{Late Binding (recompute on demand)} & \textbf{Early Binding (incremental hot state)} \\
+\midrule
+Ingest and evaluate cost & $O(W)$ per event (rescan raw window) & $O(1)$ per event (update running sums) \\
+Emergency lookup cost & $O(W)$ scan per query & $O(1)$ single key-value read \\
+Hot memory footprint & $O(P \cdot W)$ raw window active in RAM & $O(P)$ materialized state ($72$ B/patient) \\
+Window / rule changes & $O(1)$ pointer update, no rebuild & $O(P \cdot W)$ async backfill from raw log \\
+Delayed / late packets & Naturally exact after slot insertion & Needs timestamp patching / watermarks \\
+Numerical accuracy & Recomputes fresh from raw values & Uses \texttt{double} sums to avoid float drift \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:window} and Figure~\ref{fig:latency} report benchmark results on an Apple M4 ($100{,}000$ streamed events per window size, $P = 1{,}000$, batched in groups of $100$ calls to stay above the $1\,\mu\text{s}$ macOS monotonic timer tick). Both engines trigger the exact same number of critical alerts at every window size. Late Binding latency grows linearly with $W$, reaching $6.81\,\mu\text{s}$ p50 and $10.18\,\mu\text{s}$ p99 at $W = 3{,}600$ s ($1$ hour), which caps single-core capacity at $142{,}047$ events/s. Early Binding stays flat at $0.02\,\mu\text{s}$ p50 ($0.02\text{--}0.04\,\mu\text{s}$ p99) across all windows, sustaining $57.7\text{--}64.2\text{M}$ events/s ($7.7\times$ faster at $W = 60$ s and $406\times$ faster at $W = 3{,}600$ s). Alert lookup latency (\texttt{query\_alert}) grows from $90\,\text{ns}$ to $7{,}110\,\text{ns}$ for Late Binding, while Early Binding remained below the $10\,\text{ns}$ batched-timer resolution at every $W$.
+
+\begin{table}[htb]
+\centering
+\caption{Per-event ingest/evaluation latency, single-core throughput, and alert query p50 latency across window sizes ($P = 1{,}000$, $100{,}000$ events). Early query p50 fell below the $10\,\text{ns}$ batched-timer resolution (written as $<10$).}
+\label{tab:window}
+\footnotesize
+\setlength{\tabcolsep}{3.7pt}
+\begin{tabular}{@{}rrrrrrrrrr@{}}
+\toprule
+\textbf{$W$ (s)} & \textbf{Late p50} & \textbf{Late p99} & \textbf{Early p50} & \textbf{Early p99} & \textbf{p50 Gain} & \textbf{Late tput} & \textbf{Early tput} & \textbf{Tput Gain} & \textbf{Late q\_p50} \\
+ & ($\mu$s) & ($\mu$s) & ($\mu$s) & ($\mu$s) & ($\times$) & (events/s) & (events/s) & ($\times$) & (ns) \\
+\midrule
+$60$ & $0.11$ & $0.21$ & $0.02$ & $0.02$ & $5.5\times$ & $8{,}336{,}112$ & $64{,}226{,}074$ & $7.7\times$ & $90$ \\
+$300$ & $0.51$ & $0.73$ & $0.02$ & $0.02$ & $25.5\times$ & $1{,}922{,}116$ & $62{,}695{,}926$ & $32.6\times$ & $510$ \\
+$900$ & $1.68$ & $3.00$ & $0.02$ & $0.03$ & $84.0\times$ & $561{,}861$ & $58{,}892{,}817$ & $104.8\times$ & $1{,}830$ \\
+$1{,}800$ & $3.66$ & $7.54$ & $0.02$ & $0.04$ & $182.8\times$ & $266{,}359$ & $58{,}004{,}641$ & $217.8\times$ & $3{,}420$ \\
+$3{,}600$ & $6.81$ & $10.18$ & $0.02$ & $0.03$ & $340.5\times$ & $142{,}047$ & $57{,}670{,}127$ & $406.0\times$ & $7{,}110$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig2_latency_and_throughput.png}
+\caption{Window scaling comparison ($P = 1{,}000$, $1\,\text{Hz}$ telemetry). \textbf{(a)}~Per-event p50 and p99 latency ($\mu\text{s}$, log scale). \textbf{(b)}~Sustained single-core throughput (equivalent to max $1\,\text{Hz}$ patients) with $10\text{k}$ and $100\text{k}$ reference lines.}
+\label{fig:latency}
+\end{figure}
+
+In production systems, the main disadvantages of Early Binding appear during rule changes and out-of-order arrivals. When clinicians update a lookback window or composite indicator, Late Binding updates the window variable in $O(1)$ time, while Early Binding must rescan raw history to rebuild hot state. Figure~\ref{fig:tradeoffs}(b) measures this $O(P \cdot W)$ backfill cost: rebuilding $P = 25{,}000$ patients takes $12.78\,\text{ms}$ at $W = 300$ s, $49.89\,\text{ms}$ at $W = 900$ s, and $96.36\,\text{ms}$ at $W = 1{,}800$ s on one core. Running that backfill asynchronously into a shadow state table and swapping version tags avoids blocking live alerts.
+
+Table~\ref{tab:ooo} shows what happens when wearable packets arrive $5\text{--}30$ seconds late ($P = 500, W = 300$ s, $250{,}000$ evaluations). Naive Early Binding appends delayed readings as if they were current, producing $162$ alert mismatches ($0.0648\%$, risk MAE $0.1061$) at $10\%$ late arrival. Reconciled Early Binding checks the packet timestamp, patches the corresponding historical ring slot, and updates running sums without overwriting the patient's latest reading. That reduces mismatches by $3.18\times$ to $51$ ($0.0204\%$, risk MAE $0.0567$), leaving only transient discrepancies during the brief interval before a delayed packet arrives.
+
+\begin{table}[htb]
+\centering
+\caption{Out-of-order arrival impact ($P = 500$, $W = 300$ s, $500$ s/patient, $250{,}000$ evaluations; delayed packets arrive $5\text{--}30$ s late).}
+\label{tab:ooo}
+\footnotesize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+\textbf{Late \%} & \textbf{Naive Mismatches} & \textbf{Naive (\%)} & \textbf{Naive MAE} & \textbf{Reconciled Mismatches} & \textbf{Reconciled (\%)} & \textbf{Reconciled MAE} \\
+\midrule
+$0\%$ & $0$ & $0.0000\%$ & $0.0000$ & $0$ & $0.0000\%$ & $0.0000$ \\
+$1\%$ & $7$ & $0.0028\%$ & $0.0118$ & $3$ & $0.0012\%$ & $0.0058$ \\
+$5\%$ & $96$ & $0.0384\%$ & $0.0563$ & $28$ & $0.0112\%$ & $0.0287$ \\
+$10\%$ & $162$ & $0.0648\%$ & $0.1061$ & $51$ & $0.0204\%$ & $0.0567$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Storing Pre-Computed Indicators for Critical Retrieval (Question 3)}
+Question 3 asks how pre-computed values should be stored for rapid access during emergencies. Figure~\ref{fig:tradeoffs}(a) compares isolated-process memory usage at $W = 900$ s ($15$-minute window) across $P = 100$ to $25{,}000$ patients. At $P = 25{,}000$, the raw window ring occupies $343.32\,\text{MiB}$ ($347.23\,\text{MiB}$ total Early RSS), while the materialized hot state array ($72$ bytes per patient: six \texttt{double} running sums, risk score, timestamp, version, active count, alert level, and stale flag) occupies only $1.72\,\text{MiB}$. That $200\times$ smaller working set fits comfortably inside the Apple M4's $16\,\text{MiB}$ L2 cache, keeping active-patient reads fast even under heavy background I/O.
+
+For a production clinical deployment, storing pre-computed values works best across two tiers:
+\begin{itemize}
+    \item \textbf{Hot in-memory key-value store:} Hold one compact record per \texttt{patient\_id} (e.g., Redis hash or embedded memory store) replicated across two availability zones for failover. Maintain a secondary priority sorted set keyed by \texttt{alert\_level} and \texttt{risk\_score} so triage dashboards retrieve critical patients in $O(\log P)$ or top-$k$ time without scanning all residents. Attach a timestamp, rule version, and short TTL to every record so stale state caused by a failed wearable triggers a device-offline alarm instead of reporting an outdated normal reading.
+    \item \textbf{Cold time-series database and WAL:} Persist every raw reading to an append-only time-series store partitioned by time and \texttt{patient\_id}, fronted by a write-ahead log (WAL). This tier supports clinical audits, long-term trend analysis, crash recovery by replaying recent events into the hot store, and asynchronous $O(P \cdot W)$ backfills whenever alerting rules change.
+\end{itemize}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.60\linewidth]{figures/fig3_tradeoffs_and_memory.png}
+\caption{Storage and rebuild trade-offs for Early Binding. \textbf{(a)}~Isolated-process peak RSS, raw window ring ($W = 900$ s), and compact hot state ($72$ B/patient) across $P = 100$ to $25{,}000$. \textbf{(b)}~Rule-change state-rebuild time vs.\ $P$ for $W \in \{300, 900, 1{,}800\}\,\text{s}$.}
+\label{fig:tradeoffs}
+\end{figure}
+
+\section{Conclusion}
+The alert delay in Case 2 follows directly from recalculating $O(W)$ rolling indicators per event on a continuous stream. Separating emergency alerting from durable archival, adding edge hard-threshold bypasses, and switching the hot path to Early Binding removes window-length dependence from live evaluation: on the C99 prototype at $W = 3{,}600\,\text{s}$, median per-event latency drops $340.5\times$ ($6.81$ to $0.02\,\mu\text{s}$) and single-core throughput increases $406\times$ ($142\text{k}$ to $57.7\text{M}$ events/s). Keeping pre-computed state in a small cache-resident store ($1.72\,\text{MiB}$ for $25{,}000$ patients) backed by an append-only time-series log preserves clinical reliability while absorbing Early Binding's rebuild and out-of-order costs safely off the emergency path.
+
+\end{document}

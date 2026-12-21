@@ -23,6 +23,7 @@
 | :--- | :--- | :--- | :--- |
 | **Big-O Notation (Variant 2)** | Scaling Limits in Practice: Radix, Merge & Insertion Sort (Java) | [Report PDF](voluntary-tasks/big-o/report/BigO_Report_DennisMertens.pdf) | [voluntary-tasks/big-o/README.md](voluntary-tasks/big-o/README.md) |
 | **Graphs in Big Data (Variant 5)** | Task Scheduling & DAGs: Kahn vs. DFS, CSR vs. AdjList, Cycles (C99) | [Report PDF](voluntary-tasks/graphs/report/Graphs_Report_DennisMertens.pdf) | [voluntary-tasks/graphs/README.md](voluntary-tasks/graphs/README.md) |
+| **Monitoring Case Study (Case 2)** | Real-Time Medical Platform: Early vs. Late Binding, State Storage (C99) | [Report PDF](voluntary-tasks/case-study/report/CaseStudy_Report_DennisMertens.pdf) | [voluntary-tasks/case-study/README.md](voluntary-tasks/case-study/README.md) |
 
 ---
 
@@ -73,11 +74,18 @@ big-data-assignments/
 │   │   ├── report/                        # Concise 4-page LaTeX report & figures
 │   │   ├── Makefile                       # Build, verify, benchmark, analyze & report
 │   │   └── README.md                      # Reproduction guide
-│   └── graphs/                            # Graphs Variant 5: Task Scheduling & DAGs (C99)
-│       ├── src/                           # CSR/AdjList, Kahn & DFS, verifier, benchmark CLI
+│   ├── graphs/                            # Graphs Variant 5: Task Scheduling & DAGs (C99)
+│   │   ├── src/                           # CSR/AdjList, Kahn & DFS, verifier, benchmark CLI
+│   │   ├── scripts/                       # Benchmark orchestrator & plotting scripts
+│   │   ├── data/                          # Raw & processed CSVs, example & environment metadata
+│   │   ├── report/                        # Concise 4-page LaTeX report & figures
+│   │   ├── Makefile                       # Build, verify, benchmark, analyze & report
+│   │   └── README.md                      # Reproduction guide
+│   └── case-study/                        # Case Study 2: Real-Time Medical Evaluation Platform (C99)
+│       ├── src/                           # Late/Early engines, verifier, benchmark CLI
 │       ├── scripts/                       # Benchmark orchestrator & plotting scripts
-│       ├── data/                          # Raw & processed CSVs, example & environment metadata
-│       ├── report/                        # Concise 4-page LaTeX report & figures
+│       ├── data/                          # Raw & processed CSVs + environment metadata
+│       ├── report/                        # Concise 3-page LaTeX report & figures
 │       ├── Makefile                       # Build, verify, benchmark, analyze & report
 │       └── README.md                      # Reproduction guide
 │
@@ -110,8 +118,10 @@ make verify-a3    # Verify Assignment 3 (Pthreads & SIMD)
 make verify-a4    # Verify Assignment 4 (Local OpenMPI correctness tests)
 make v-bigo          # Build Voluntary Task 1 (Big-O Notation, Java)
 make verify-v-bigo   # Verify Voluntary Task 1 (Big-O correctness & op counts)
-make v-graphs        # Build Voluntary Task 2 (Graphs in Big Data, C99)
-make verify-v-graphs # Verify Voluntary Task 2 (DAG sort & cycle detection)
+make v-graphs             # Build Voluntary Task 2 (Graphs in Big Data, C99)
+make verify-v-graphs      # Verify Voluntary Task 2 (DAG sort & cycle detection)
+make v-case-study         # Build Voluntary Task 3 (Case Study 2, C99)
+make verify-v-case-study  # Verify Voluntary Task 3 (Early vs. Late binding checks)
 make clean        # Remove build artifacts across all assignments
 ```
 
@@ -129,3 +139,4 @@ Detailed reproduction instructions, hardware/environment specifications, and ana
 - [Assignment 4 README](assignment-4/README.md)
 - [Voluntary Task 1 — Big-O Notation README](voluntary-tasks/big-o/README.md)
 - [Voluntary Task 2 — Graphs in Big Data README](voluntary-tasks/graphs/README.md)
+- [Voluntary Task 3 — Monitoring Case Study 2 README](voluntary-tasks/case-study/README.md)

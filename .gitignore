@@ -16,6 +16,8 @@
 **/verify_mpi
 **/verify_graphs
 **/graph_bench
+**/verify_medical
+**/medical_bench
 *.o
 
 # Transient Azure cluster credentials & IPs

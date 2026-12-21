@@ -1,0 +1,17 @@
+{
+  "timestamp_utc": "2026-12-21T15:09:20.907162+00:00",
+  "os": "macOS-27.3-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "cpu_brand": "Apple M4",
+  "ncpu_total": "10",
+  "p_cores": "4",
+  "p_core_l1d_bytes": "131072",
+  "p_core_l2_bytes": "16777216",
+  "e_cores": "6",
+  "e_core_l1d_bytes": "65536",
+  "e_core_l2_bytes": "4194304",
+  "ram_gib": 24.0,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "cflags": "-O3 -Wall -Wextra -std=c99",
+  "python_version": "3.13.7"
+}
